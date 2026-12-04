@@ -10,7 +10,11 @@ import { classifyItems, type ClassifyOptions } from "./classify.js";
 import { dedupePipeline, type DedupeResult } from "./dedupe.js";
 import { loadMetadataJson } from "./metadata.js";
 import { applyPlaceFills, fillMissingPlaces } from "./place-fill.js";
-import { filterNewUuids, loadState, type ProcessedState } from "./state.js";
+import {
+  filterNewItems,
+  loadState,
+  type ProcessedState,
+} from "./state.js";
 import type {
   Classification,
   ClusterMatch,
@@ -85,23 +89,15 @@ export function jobScanFromShared(
   classifyOpts: ClassifyOptions = {},
 ): JobScanResult {
   const state = loadState(config.state_path);
-  const newUuids = new Set(
-    filterNewUuids(
-      shared.deduped.items.map((i) => i.uuid),
-      state,
-    ),
-  );
-  const newItems = shared.deduped.items.filter((i) => newUuids.has(i.uuid));
+  // Skip processed uuids AND fingerprints (later album copies with new ids).
+  const newItems = filterNewItems(shared.deduped.items, state);
+  const newUuids = new Set(newItems.map((i) => i.uuid));
   const place_fills = shared.place_fills_all.filter((f) => newUuids.has(f.uuid));
   const filledNew = applyPlaceFills(newItems, place_fills);
   const filledByUuid = new Map(filledNew.map((i) => [i.uuid, i]));
   // Prefer filled coords for new items; keep shared filledAll for neighbors.
   const filledAll = shared.filledAll.map((i) => filledByUuid.get(i.uuid) ?? i);
-  const matchesAll = shared.matchesAll.map((m) => {
-    if (!newUuids.has(m.uuid)) return m;
-    // Rematch not needed — coords already in filledAll; keep existing match.
-    return m;
-  });
+  const matchesAll = shared.matchesAll;
   const matches = matchesAll.filter((m) => newUuids.has(m.uuid));
 
   const classifications = classifyItems(filledNew, matches, {

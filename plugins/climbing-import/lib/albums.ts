@@ -27,6 +27,29 @@ export interface AlbumBackend {
   addToAlbum(album: string, uuids: string[]): Promise<AlbumAddResult[]>;
 }
 
+/** Dry-run: never mutates Photos; reports would-add only. */
+export class DryRunAlbumBackend implements AlbumBackend {
+  async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
+    return { name: album, created: false, existed: false };
+  }
+
+  async listAlbumUuids(_album: string): Promise<Set<string>> {
+    return new Set();
+  }
+
+  async addToAlbum(
+    _album: string,
+    uuids: string[],
+  ): Promise<AlbumAddResult[]> {
+    return uuids.map((uuid) => ({
+      uuid,
+      added: false,
+      skipped: true,
+      detail: "dry-run: no album write",
+    }));
+  }
+}
+
 /** In-memory backend for unit tests. */
 export class MemoryAlbumBackend implements AlbumBackend {
   private readonly albums = new Map<string, Set<string>>();
@@ -170,13 +193,31 @@ function runCapture(
   });
 }
 
-/** UUIDs that should land in Sessions: session videos + conditions photos. */
+/**
+ * UUIDs for the Sessions album: session videos destined for Practice, plus
+ * OCR-confirmed meters only. Unconfirmed meter candidates (people photos) never.
+ */
 export function sessionsAlbumCandidates(
-  classifications: { uuid: string; category: string }[],
+  classifications: {
+    uuid: string;
+    category: string;
+    destinations?: string[];
+  }[],
+  ocrConfirmedMeterUuids: Iterable<string> = [],
 ): string[] {
+  const meters = new Set(ocrConfirmedMeterUuids);
   return classifications
-    .filter(
-      (c) => c.category === "session_video" || c.category === "conditions_photo",
-    )
+    .filter((c) => {
+      if (
+        c.category === "session_video" &&
+        (c.destinations?.includes("coach") ?? true)
+      ) {
+        return true;
+      }
+      if (c.category === "conditions_photo" && meters.has(c.uuid)) {
+        return true;
+      }
+      return false;
+    })
     .map((c) => c.uuid);
 }

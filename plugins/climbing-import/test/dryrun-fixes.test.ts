@@ -384,6 +384,8 @@ exit 0
     );
     chmodSync(bin, 0o755);
     process.env.CLIMBING_IMPORT_PRACTICE_BIN = bin;
+    process.env.INFISICAL_CLIENT_ID = "test-id";
+    process.env.INFISICAL_CLIENT_SECRET = "test-secret";
 
     class PathFetch extends StubFetchBackend {
       async fetchOriginal(req: { uuid: string; purpose: string }) {
@@ -398,7 +400,7 @@ exit 0
       state_path: join(dir, "state.json"),
       review_queue_path: join(dir, "r.json"),
       dry_run: false,
-      live_practice: false,
+      live_practice: true,
       job: "practice",
     });
     const result = await runPipeline(FIXTURE, config, {
@@ -409,5 +411,7 @@ exit 0
     assert.ok(result.scripted.sessions_completed.length > 0);
     assert.ok(result.scripted.practice_results.every((p) => p.ok));
     delete process.env.CLIMBING_IMPORT_PRACTICE_BIN;
+    delete process.env.INFISICAL_CLIENT_ID;
+    delete process.env.INFISICAL_CLIENT_SECRET;
   });
 });

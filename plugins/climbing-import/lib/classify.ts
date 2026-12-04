@@ -403,6 +403,16 @@ function classifyOne(
       };
     }
 
+    // Outdoor stills (incl. meter-only spots) that aren't meters → boulder/guide.
+    if (outdoor && isImage(item) && !mixedPlace(match)) {
+      return {
+        uuid: item.uuid,
+        category: "guide_photo",
+        destinations: ["guide"],
+        reasons: [...reasons, "outdoor still → boulder/guide candidate"],
+      };
+    }
+
     if (item.is_screenshot) {
       return {
         uuid: item.uuid,
@@ -499,6 +509,10 @@ export function classifyItems(
     if (c.category !== "review") return c;
     const item = items.find((i) => i.uuid === c.uuid);
     if (!item || !isVideo(item) || item.is_screen_recording) return c;
+    // Tiny/short videos stay review — neighbor-join must not override.
+    if (isTinyVideo(item, opts.tinyVideoBytes, opts.tinyVideoSeconds)) {
+      return c;
+    }
     if (mixedPlace(matchByUuid.get(item.uuid)) && !hasClimbingLabel(item)) {
       return c;
     }

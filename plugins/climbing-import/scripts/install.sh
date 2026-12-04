@@ -17,6 +17,8 @@ LABEL_PRACTICE="com.scottgrayson.climbing-import-practice"
 LABEL_GUIDE="com.scottgrayson.climbing-import-guide"
 HELPER_SRC="$ROOT/helpers/photokit-fetch.swift"
 HELPER_BIN="$ROOT/helpers/photokit-fetch"
+OCR_SRC="$ROOT/helpers/ocr-vision.swift"
+OCR_BIN="$ROOT/helpers/ocr-vision"
 
 usage() {
   cat <<EOF
@@ -57,18 +59,21 @@ if [[ $do_config -eq 0 && $do_practice -eq 0 && $do_guide -eq 0 ]]; then
   exit 2
 fi
 
-compile_photokit() {
+compile_helpers() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "skip photokit compile (not macOS)"
+    echo "skip photokit/ocr-vision compile (not macOS)"
     return 0
   fi
   if ! command -v swiftc >/dev/null 2>&1; then
-    echo "swiftc not found; install Xcode CLT before compiling photokit-fetch" >&2
+    echo "swiftc not found; install Xcode CLT before compiling helpers" >&2
     return 1
   fi
   echo "compiling $HELPER_BIN"
   swiftc -O -o "$HELPER_BIN" "$HELPER_SRC"
   chmod +x "$HELPER_BIN"
+  echo "compiling $OCR_BIN"
+  swiftc -O -o "$OCR_BIN" "$OCR_SRC"
+  chmod +x "$OCR_BIN"
 }
 
 # Photos permission is attributed to the responsible process.
@@ -136,10 +141,11 @@ if [[ $do_config -eq 1 ]]; then
   fi
   chmod +x "$ROOT/bin/climbing-import" "$ROOT/scripts/run-overnight.sh" || true
   (cd "$ROOT" && npm install --no-fund --no-audit && npm run build)
-  compile_photokit
+  compile_helpers
   grant_photos_foreground
   echo "Store Infisical Keychain items (service climbing-import): INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET"
   echo "practice-import pulls PRACTICE_MCP_WRITE_KEY from Infisical — do not put it in the plist."
+  echo "OCR pre-filter: $OCR_BIN (CLIMBING_IMPORT_OCR_BIN); meter only if OCR finds % or degree marks."
 fi
 
 if [[ $do_practice -eq 1 ]]; then

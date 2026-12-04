@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # Overnight scripted run for one job: practice | guide.
 # Invoked by launchd AFTER owner installs (not in this PR).
-# - StartCalendarInterval (03:00): missed runs while asleep fire on wake.
-# - Per-job lock file: overlapping runs of the same job exit cleanly.
-# - Incremental osxphotos query (--added-after / --added-in-last); not full library.
-# - Practice: Keychain Infisical → practice-import child only (never logged).
-# - Guide: PhotoKit image --max → Guide manifest sink (API adapter later).
+#
+# Schedules (StartCalendarInterval; fire on wake):
+#   practice → 03:00 local
+#   guide    → 03:15 local
+#
+# Dry-run semantics:
+#   - No Sessions album writes
+#   - No Guide manifest writes (reports pending OCR / would-send)
+#   - No state write; no last-success advance
+#   - Practice still plans video paths for handoff inspection
+#
+# last-success / --added-after:
+#   Only advances on a live run via query-cursor written by the CLI
+#   (fully complete → now; pending/failed → oldest pending item date).
 set -euo pipefail
 
 JOB="${1:-}"
@@ -22,14 +31,18 @@ STATE="${CONFIG_DIR}/state-${JOB}.json"
 REVIEW="${CONFIG_DIR}/review-${JOB}.json"
 META="${CONFIG_DIR}/metadata-${JOB}-latest.json"
 LAST_OK="${CONFIG_DIR}/last-success-${JOB}.txt"
+CURSOR_FILE="${CONFIG_DIR}/query-cursor-${JOB}.txt"
 LOCK_DIR="${CLIMBING_IMPORT_LOCK_DIR:-$CONFIG_DIR/run-${JOB}.lock}"
 LOG_DIR="${HOME}/Library/Logs/climbing-import"
 KEYCHAIN_SERVICE="${CLIMBING_IMPORT_KEYCHAIN_SERVICE:-climbing-import}"
 PRACTICE_BIN="${CLIMBING_IMPORT_PRACTICE_BIN:-$HOME/.local/share/climbing-import/practice-app/tools/practice-import/bin/practice-import}"
 NODE_BIN_DIR="${CLIMBING_IMPORT_NODE_BIN:-$HOME/.nvm/versions/node/v23.11.0/bin}"
+OCR_BIN="${CLIMBING_IMPORT_OCR_BIN:-$ROOT/helpers/ocr-vision}"
 ADDED_IN_LAST="${CLIMBING_IMPORT_ADDED_IN_LAST:-2d}"
 LIVE_PRACTICE="${CLIMBING_IMPORT_LIVE_PRACTICE:-0}"
 GUIDE_MANIFEST="${CLIMBING_IMPORT_GUIDE_MANIFEST:-$CONFIG_DIR/guide-manifest.jsonl}"
+# Guide defaults to live (manifest) unless CLIMBING_IMPORT_DRY_RUN=1.
+# Practice defaults to dry-run unless LIVE_PRACTICE=1.
 
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
 
@@ -54,6 +67,9 @@ trap cleanup_lock EXIT
 export PATH="${NODE_BIN_DIR}:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:${PATH}"
 export PATH="$ROOT/bin:$PATH"
 export CLIMBING_IMPORT_PRACTICE_BIN="$PRACTICE_BIN"
+if [[ -x "$OCR_BIN" ]]; then
+  export CLIMBING_IMPORT_OCR_BIN="$OCR_BIN"
+fi
 
 if [[ ! -f "$PLACES" ]]; then
   echo "missing places config: $PLACES (copy examples/places.example.json and edit)" >&2
@@ -81,6 +97,7 @@ echo "climbing-import $JOB: osxphotos ${QUERY_ARGS[*]}"
 osxphotos "${QUERY_ARGS[@]}" >"$META"
 
 FETCH_BACKEND="${CLIMBING_IMPORT_FETCH:-photokit}"
+rm -f "$CURSOR_FILE"
 
 RUN_ARGS=(
   "$ROOT/bin/climbing-import" "$JOB"
@@ -89,6 +106,7 @@ RUN_ARGS=(
   --state "$STATE"
   --review-queue "$REVIEW"
   --fetch "$FETCH_BACKEND"
+  --query-cursor "$CURSOR_FILE"
 )
 if [[ -f "$CONFIG_JSON" ]]; then
   RUN_ARGS+=(--config "$CONFIG_JSON")
@@ -121,7 +139,6 @@ if [[ "$JOB" == "practice" ]]; then
   fi
   unset INFISICAL_CLIENT_ID INFISICAL_CLIENT_SECRET
 else
-  # Guide: never write brain CSV by default; Coach reads conditions from Guide.
   RUN_ARGS+=(--guide-manifest "$GUIDE_MANIFEST")
   if [[ "${CLIMBING_IMPORT_DRY_RUN:-0}" == "1" ]]; then
     RUN_ARGS+=(--dry-run)
@@ -129,5 +146,12 @@ else
   env "${RUN_ARGS[@]}"
 fi
 
-date -u +"%Y-%m-%dT%H:%M:%SZ" >"$LAST_OK"
+# Advance last-success only when the CLI wrote a query cursor (live runs).
+if [[ -f "$CURSOR_FILE" ]]; then
+  cp "$CURSOR_FILE" "$LAST_OK"
+  echo "climbing-import $JOB: advanced last-success → $(tr -d '[:space:]' <"$LAST_OK")"
+else
+  echo "climbing-import $JOB: last-success unchanged (dry-run or no cursor)"
+fi
+
 echo "climbing-import $JOB: scripted run complete; agentic follow-up is separate — see skills/climbing-import/SKILL.md"

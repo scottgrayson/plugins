@@ -245,7 +245,7 @@ describe("runPipeline integration (scripted)", () => {
         review_queue_path: join(dir, "review-guide.json"),
         conditions_csv_path: join(dir, "conditions.csv"),
         write_conditions_csv: false,
-        dry_run: true,
+        dry_run: false,
         job: "guide",
       },
       "guide",
@@ -261,6 +261,7 @@ describe("runPipeline integration (scripted)", () => {
         ],
       ]),
       skipStateWrite: true,
+      albums: new MemoryAlbumBackend(),
     });
     assert.equal(result.job, "guide");
     assert.equal(result.scripted.conditions_rows.length, 1);
@@ -284,15 +285,25 @@ describe("runPipeline integration (scripted)", () => {
     writeFileSync(bin, "#!/usr/bin/env bash\nexit 0\n");
     chmodSync(bin, 0o755);
     process.env.CLIMBING_IMPORT_PRACTICE_BIN = bin;
+    process.env.INFISICAL_CLIENT_ID = "test-id";
+    process.env.INFISICAL_CLIENT_SECRET = "test-secret";
+    class PathFetch extends StubFetchBackend {
+      async fetchOriginal(req: { uuid: string; purpose: string }) {
+        const path = join(dir, `${req.uuid}.mp4`);
+        writeFileSync(path, "proxy");
+        return { uuid: req.uuid, path, stub: false };
+      }
+    }
     const config = resolveConfig({
       places_path: PLACES,
       state_path: join(dir, "state.json"),
       review_queue_path: join(dir, "review.json"),
       dry_run: false,
-      live_practice: false,
+      live_practice: true,
       job: "practice",
     });
     const first = await runPipeline(meta, config, {
+      fetch: new PathFetch(),
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
     });
@@ -302,10 +313,13 @@ describe("runPipeline integration (scripted)", () => {
     );
     assert.ok(first.scripted.sessions_completed.length > 0);
     const second = await runPipeline(meta, config, {
+      fetch: new PathFetch(),
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
     });
     assert.equal(second.scripted.new_items, 0);
     delete process.env.CLIMBING_IMPORT_PRACTICE_BIN;
+    delete process.env.INFISICAL_CLIENT_ID;
+    delete process.env.INFISICAL_CLIENT_SECRET;
   });
 });

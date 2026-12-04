@@ -25,7 +25,11 @@ import { dedupePipeline } from "./dedupe.js";
 import { checkConditionsReading, dewPointC, round1 } from "./dewpoint.js";
 import { StubFetchBackend } from "./fetch/stub.js";
 import { PhotoKitFetchBackend } from "./fetch/photokit.js";
-import { MemoryAlbumBackend, OsascriptAlbumBackend } from "./albums.js";
+import {
+  DryRunAlbumBackend,
+  MemoryAlbumBackend,
+  OsascriptAlbumBackend,
+} from "./albums.js";
 import { ManifestGuideSink } from "./guide-sink.js";
 import type { ImportJob } from "./types.js";
 
@@ -65,14 +69,17 @@ Options:
   --guide-manifest PATH  Guide JSONL manifest (guide job)
   --conditions-csv PATH  Optional CSV (off unless --write-conditions-csv)
   --write-conditions-csv Append dew-checked rows (default: off; Coach reads Guide)
-  --dry-run              Do not write state; Practice uses --dry-run
+  --dry-run              No state/album/manifest writes; Practice plans video paths;
+                         Guide reports pending OCR / would-send (no manifest)
   --live-practice        Real practice-import when not --dry-run (Infisical env)
   --fetch stub|photokit  Fetch backend (default stub)
-  --albums memory|osascript  Album backend (practice; default osascript on Darwin)
+  --albums memory|osascript  Album backend (ignored under --dry-run; no writes)
+  --query-cursor PATH    Written only on live completed/pending-cursor advances
 
 Environment:
   CLIMBING_IMPORT_PRACTICE_BIN
   CLIMBING_IMPORT_PHOTOKIT_BIN
+  CLIMBING_IMPORT_OCR_BIN
   CLIMBING_IMPORT_DOWNLOAD_DIR
   CLIMBING_IMPORT_KEYCHAIN_SERVICE
   CLIMBING_IMPORT_NODE_BIN
@@ -239,6 +246,10 @@ async function main(): Promise<void> {
           })
         : new StubFetchBackend();
 
+    const queryCursor =
+      argValue(argv, "--query-cursor") ??
+      join(defaults.root, `query-cursor-${job}.txt`);
+
     if (job === "guide") {
       const result = await runGuidePipeline(metadata, config, {
         fetch,
@@ -246,19 +257,25 @@ async function main(): Promise<void> {
           config.guide_manifest_path ?? defaults.guide_manifest_path,
         ),
         skipStateWrite: config.dry_run,
+        skipGuideHandoff: config.dry_run,
+        queryCursorPath: queryCursor,
+        albums: config.dry_run ? new DryRunAlbumBackend() : undefined,
       });
       console.log(JSON.stringify(result, null, 2));
       return;
     }
 
     const albumsFlag = argValue(argv, "--albums");
-    const albums =
-      albumsFlag === "memory"
+    // Dry-run: never write albums, even if --albums osascript is passed.
+    const albums = config.dry_run
+      ? new DryRunAlbumBackend()
+      : albumsFlag === "memory"
         ? new MemoryAlbumBackend()
         : albumsFlag === "osascript" ||
             (!albumsFlag && process.platform === "darwin")
           ? new OsascriptAlbumBackend(
               join(PLUGIN_ROOT, "helpers", "add-to-album.applescript"),
+              false,
             )
           : new MemoryAlbumBackend();
 
@@ -268,6 +285,7 @@ async function main(): Promise<void> {
       preferMemoryAlbums: albumsFlag === "memory",
       skipStateWrite: config.dry_run,
       skipPractice: false,
+      queryCursorPath: queryCursor,
     });
     console.log(JSON.stringify(result, null, 2));
     return;

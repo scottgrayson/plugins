@@ -252,12 +252,15 @@ describe("guide sink + no default CSV", () => {
     const bin = join(dir, "practice-import");
     writeFileSync(bin, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
     process.env.CLIMBING_IMPORT_PRACTICE_BIN = bin;
+    process.env.INFISICAL_CLIENT_ID = "test-id";
+    process.env.INFISICAL_CLIENT_SECRET = "test-secret";
 
     const practiceCfg = resolveConfig({
       places_path: PLACES,
       state_path: practiceState,
       review_queue_path: join(dir, "rp.json"),
       dry_run: false,
+      live_practice: true,
       job: "practice",
     });
     await runPracticePipeline(FIXTURE, practiceCfg, {
@@ -289,5 +292,7 @@ describe("guide sink + no default CSV", () => {
     assert.ok(p.processed_uuids.length > 0);
     assert.ok(g.processed_uuids.length > 0);
     delete process.env.CLIMBING_IMPORT_PRACTICE_BIN;
+    delete process.env.INFISICAL_CLIENT_ID;
+    delete process.env.INFISICAL_CLIENT_SECRET;
   });
 });

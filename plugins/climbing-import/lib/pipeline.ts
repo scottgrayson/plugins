@@ -5,11 +5,11 @@
  * Practice job: session videos → video720 → practice-import + Sessions album.
  * Guide job: guide_photo + conditions meters → image --max → Guide sink.
  *
- * Agentic steps (meter digits after OCR, prose notes, review Q&A) are listed
- * in the result — not executed here. Conditions CSV is OFF by default; Coach
- * reads conditions from Guide. Dew-point / conditions-row helpers remain.
+ * Dry-run: no album writes, no Guide manifest, no last-success advance, no state
+ * write. Practice still plans video paths for handoff inspection.
  */
 
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyItems, needsGuideFetch, needsPracticeFetch } from "./classify.js";
@@ -34,18 +34,22 @@ import { buildReviewQueue, writeReviewQueue } from "./review.js";
 import { prepareJobScan } from "./scan.js";
 import { groupSessions } from "./sessions.js";
 import {
+  computeQueryCursor,
+  fingerprintsForUuids,
   isSessionCompleted,
-  loadState,
   markProcessed,
   markSessionsCompleted,
   saveState,
   uuidsToMarkProcessed,
 } from "./state.js";
 import {
+  DryRunAlbumBackend,
   MemoryAlbumBackend,
   OsascriptAlbumBackend,
   sessionsAlbumCandidates,
+  type AlbumAddResult,
   type AlbumBackend,
+  type EnsureAlbumResult,
 } from "./albums.js";
 import { matchAllClusters, loadPlaces } from "./clusters.js";
 import type {
@@ -73,6 +77,12 @@ export interface AgenticWorkItem {
   detail: string;
 }
 
+export interface QueryCursorResult {
+  advance: boolean;
+  iso: string | null;
+  reason: string;
+}
+
 export interface PracticePipelineResult {
   job: "practice";
   scripted: {
@@ -85,10 +95,17 @@ export interface PracticePipelineResult {
     sessions_skipped: string[];
     sessions_completed: string[];
     review: ReviewItem[];
-    album_ensured: { name: string; created: boolean; existed: boolean };
-    album_adds: { uuid: string; added: boolean; skipped: boolean }[];
-    practice_results: { session_id: string; ok: boolean; detail: string }[];
+    album_ensured: EnsureAlbumResult;
+    album_adds: AlbumAddResult[];
+    practice_results: {
+      session_id: string;
+      ok: boolean;
+      detail: string;
+      video_paths: string[];
+      planned: boolean;
+    }[];
     downloads_planned: string[];
+    query_cursor: QueryCursorResult;
   };
   agentic: AgenticWorkItem[];
 }
@@ -103,10 +120,25 @@ export interface GuidePipelineResult {
     classifications: Classification[];
     conditions_rows: ConditionsRow[];
     guide_entries: GuideManifestEntry[];
-    guide_handoff: { ok: boolean; detail: string; handed_off: string[] };
+    guide_handoff: {
+      ok: boolean;
+      detail: string;
+      handed_off: string[];
+      dry_run: boolean;
+      pending_ocr: string[];
+      would_send: string[];
+    };
     review: ReviewItem[];
+    album_ensured: EnsureAlbumResult;
+    album_adds: AlbumAddResult[];
     downloads_planned: string[];
-    meter_ocr: { uuid: string; pass: boolean; detail: string }[];
+    meter_ocr: {
+      uuid: string;
+      pass: boolean;
+      available: boolean;
+      detail: string;
+    }[];
+    query_cursor: QueryCursorResult;
   };
   agentic: AgenticWorkItem[];
 }
@@ -124,6 +156,9 @@ export interface PipelineOverrides {
   skipGuideHandoff?: boolean;
   ocrExtract?: OcrTextExtractor;
   preferMemoryAlbums?: boolean;
+  /** Write query cursor for overnight --added-after (live runs only). */
+  queryCursorPath?: string;
+  downloadDir?: string;
 }
 
 export function resolveConfig(
@@ -144,7 +179,10 @@ export function resolveConfig(
   };
 }
 
-function defaultAlbumBackend(preferMemory = false): AlbumBackend {
+export function defaultAlbumBackend(
+  preferMemory = false,
+  dryPlan = false,
+): AlbumBackend {
   if (preferMemory || process.env.CLIMBING_IMPORT_ALBUM_BACKEND === "memory") {
     return new MemoryAlbumBackend();
   }
@@ -152,7 +190,7 @@ function defaultAlbumBackend(preferMemory = false): AlbumBackend {
     const here = dirname(fileURLToPath(import.meta.url));
     const root = here.endsWith("lib") ? join(here, "..") : join(here, "..", "..");
     const helper = join(root, "helpers", "add-to-album.applescript");
-    return new OsascriptAlbumBackend(helper);
+    return new OsascriptAlbumBackend(helper, dryPlan);
   }
   return new MemoryAlbumBackend();
 }
@@ -177,11 +215,7 @@ function filterReviewForJob(
     classifications
       .filter((c) => {
         if (c.category !== "review" && !c.needs_mid_frame) return false;
-        if (job === "practice") {
-          // Practice owns session-adjacent / mid-frame / climbing-video reviews.
-          return true;
-        }
-        // Guide owns photo/meter-adjacent reviews only (not session videos).
+        if (job === "practice") return true;
         const item = items.find((i) => i.uuid === c.uuid);
         return item ? !/\.(mov|mp4|m4v)$/i.test(item.filename) : true;
       })
@@ -192,9 +226,22 @@ function filterReviewForJob(
   );
 }
 
+function plannedVideoPath(uuid: string, downloadDir: string): string {
+  return join(downloadDir, `${uuid}.720.mp4`);
+}
+
+function writeQueryCursor(
+  path: string | undefined,
+  cursor: QueryCursorResult,
+): void {
+  if (!path || !cursor.advance || !cursor.iso) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${cursor.iso}\n`);
+}
+
 /**
  * Practice job: indoor/outdoor session videos → clips → practice-import.
- * Sessions album ensure+add stays here. Own state / lock / plist.
+ * Sessions album ensure+add stays here (session videos only). Own state/lock.
  */
 export async function runPracticePipeline(
   metadataPath: string,
@@ -203,13 +250,20 @@ export async function runPracticePipeline(
 ): Promise<PracticePipelineResult> {
   const cfg: PipelineConfig = { ...config, job: "practice" };
   const fetchBackend = overrides.fetch ?? new StubFetchBackend();
-  const albumBackend =
-    overrides.albums ??
-    defaultAlbumBackend(Boolean(overrides.preferMemoryAlbums));
+  const dry = Boolean(cfg.dry_run);
+  const albumBackend = dry
+    ? new DryRunAlbumBackend()
+    : (overrides.albums ??
+      defaultAlbumBackend(Boolean(overrides.preferMemoryAlbums), false));
 
   const scan = prepareJobScan(metadataPath, cfg);
   let state = scan.state;
   const { classifications, filledNew, matches, place_fills, deduped } = scan;
+
+  const downloadDir =
+    overrides.downloadDir ??
+    process.env.CLIMBING_IMPORT_DOWNLOAD_DIR ??
+    join("/tmp", "climbing-import-downloads");
 
   const fetchedPaths = new Map<string, string>();
   const downloads_planned: string[] = [];
@@ -218,7 +272,12 @@ export async function runPracticePipeline(
     downloads_planned.push(c.uuid);
     const purpose = c.needs_mid_frame ? "mid_frame" : "practice";
     const result = await fetchBackend.fetchOriginal({ uuid: c.uuid, purpose });
-    if (result.path) fetchedPaths.set(c.uuid, result.path);
+    if (result.path) {
+      fetchedPaths.set(c.uuid, result.path);
+    } else if (dry && !c.needs_mid_frame) {
+      // Dry-run plan path so handoff argv is inspectable without uploading.
+      fetchedPaths.set(c.uuid, plannedVideoPath(c.uuid, downloadDir));
+    }
   }
 
   const sessions = groupSessions(filledNew, classifications, matches, {
@@ -244,26 +303,25 @@ export async function runPracticePipeline(
       detail: `AGENTIC: ask the owner about review item one at a time — ${r.reason}`,
     });
   }
+  // Review queue is safe to write on dry-run (inspection); albums are not.
   writeReviewQueue(cfg.review_queue_path, review);
 
+  // Session videos only (meters confirmed in Guide job).
+  const albumUuids = sessionsAlbumCandidates(classifications, []);
   const album_ensured = await albumBackend.ensureAlbum(cfg.sessions_album);
-  const albumUuids = sessionsAlbumCandidates(classifications);
   const album_adds = await albumBackend.addToAlbum(
     cfg.sessions_album,
     albumUuids,
   );
 
-  const practice_results: {
-    session_id: string;
-    ok: boolean;
-    detail: string;
-  }[] = [];
+  const practice_results: PracticePipelineResult["scripted"]["practice_results"] =
+    [];
   const sessions_skipped: string[] = [];
   const sessions_completed: string[] = [];
   const practiceBin = resolvePracticeBin(
     process.env.CLIMBING_IMPORT_PRACTICE_BIN,
   );
-  const live = cfg.live_practice && !cfg.dry_run;
+  const live = cfg.live_practice && !dry;
 
   if (!overrides.skipPractice) {
     for (const session of sessions) {
@@ -280,6 +338,18 @@ export async function runPracticePipeline(
         .map((u) => fetchedPaths.get(u))
         .filter((p): p is string => Boolean(p));
 
+      // Never call practice-import with zero videos — report plan instead.
+      if (!videoPaths.length) {
+        practice_results.push({
+          session_id: session.id,
+          ok: false,
+          detail: "no video paths planned — skipped practice-import",
+          video_paths: [],
+          planned: true,
+        });
+        continue;
+      }
+
       const args = sessionToPracticeArgs(session, videoPaths, !live);
       const result = await runPracticeImport({
         ...args,
@@ -287,18 +357,21 @@ export async function runPracticePipeline(
         bin: practiceBin,
       });
 
-      const treatComplete = result.exitCode === 0;
+      // Live: only exit 0 completes. Dry-run: never complete (retry on live).
+      const treatComplete = live && result.exitCode === 0;
       practice_results.push({
         session_id: session.id,
-        ok: treatComplete,
+        ok: result.exitCode === 0,
         detail: treatComplete
-          ? live
-            ? "practice-import ok"
-            : "dry-run ok"
-          : redactLen(
-              result.stderr ||
-                `practice-import failed (exit ${String(result.exitCode)})`,
-            ),
+          ? "practice-import ok"
+          : dry
+            ? `dry-run plan paths=${videoPaths.length} exit=${String(result.exitCode)}`
+            : redactLen(
+                result.stderr ||
+                  `practice-import failed (exit ${String(result.exitCode)})`,
+              ),
+        video_paths: videoPaths,
+        planned: dry,
       });
       if (treatComplete) {
         sessions_completed.push(session.id);
@@ -312,24 +385,51 @@ export async function runPracticePipeline(
     }
   }
 
-  if (!overrides.skipStateWrite && !cfg.dry_run) {
+  const pendingDates: string[] = [];
+  for (const session of sessions) {
+    if (isSessionCompleted(state, session.id)) continue;
+    if (sessions_completed.includes(session.id)) continue;
+    for (const u of session.item_uuids) {
+      const item = filledNew.find((i) => i.uuid === u);
+      if (item) pendingDates.push(item.date);
+    }
+  }
+
+  const query_cursor = computeQueryCursor({
+    dryRun: dry,
+    live,
+    pendingItemDates: pendingDates,
+  });
+
+  // State may update when not --dry-run, but sessions only complete on live
+  // exit 0. last-success (query cursor) advances only when live.
+  if (!overrides.skipStateWrite && !dry) {
     if (sessions_completed.length) {
       state = markSessionsCompleted(state, sessions_completed);
     }
-    // Mark everything practice finished with (including guide-destined photos —
-    // Guide keeps its own state file). Session videos wait on exit 0.
     const toMark = uuidsToMarkProcessed({
       itemUuids: filledNew.map((i) => i.uuid),
       classifications,
       sessions,
       completedSessionIds: [...state.completed_session_ids],
     });
-    state = markProcessed(state, toMark);
-    state = markProcessed(state, deduped.dropped_uuids);
+    state = markProcessed(
+      state,
+      toMark,
+      fingerprintsForUuids(toMark, filledNew),
+    );
+    state = markProcessed(
+      state,
+      deduped.dropped_uuids,
+      fingerprintsForUuids(deduped.dropped_uuids, scan.deduped.items),
+    );
     saveState(cfg.state_path, state);
   }
 
+  writeQueryCursor(overrides.queryCursorPath, query_cursor);
+
   for (const [, path] of [...fetchedPaths]) {
+    if (dry) continue; // planned paths may not exist
     await fetchBackend.deleteOriginal(path);
   }
 
@@ -349,15 +449,15 @@ export async function runPracticePipeline(
       album_adds,
       practice_results,
       downloads_planned,
+      query_cursor,
     },
     agentic,
   };
 }
 
 /**
- * Guide job: boulder/guide photos + thermometer/conditions (timing + outdoor
- * place, OCR pre-filter) → Guide sink. Previews from PhotoKit `image --max`
- * only — never originals. Own state / lock / plist.
+ * Guide job: boulder/guide photos + thermometer/conditions → Guide sink.
+ * Dry-run: no manifest write; report pending OCR / would-send.
  */
 export async function runGuidePipeline(
   metadataPath: string,
@@ -366,6 +466,7 @@ export async function runGuidePipeline(
 ): Promise<GuidePipelineResult> {
   const cfg: PipelineConfig = { ...config, job: "guide" };
   const fetchBackend = overrides.fetch ?? new StubFetchBackend();
+  const dry = Boolean(cfg.dry_run);
   const guideSink =
     overrides.guideSink ??
     new ManifestGuideSink(
@@ -373,6 +474,10 @@ export async function runGuidePipeline(
         join(dirname(cfg.state_path), "guide-manifest.jsonl"),
     );
   const meterReadings = overrides.meterReadings ?? new Map();
+  const albumBackend = dry
+    ? new DryRunAlbumBackend()
+    : (overrides.albums ??
+      defaultAlbumBackend(Boolean(overrides.preferMemoryAlbums), false));
 
   const scan = prepareJobScan(metadataPath, cfg);
   let state = scan.state;
@@ -383,16 +488,18 @@ export async function runGuidePipeline(
   for (const c of classifications) {
     if (!needsGuideFetch(c)) continue;
     downloads_planned.push(c.uuid);
-    // Always image --max for Guide; never originals / video720.
     const result = await fetchBackend.fetchOriginal({
       uuid: c.uuid,
-      purpose: c.needs_meter_ocr || c.needs_meter_confirm ? "meter_read" : "downscale",
+      purpose:
+        c.needs_meter_ocr || c.needs_meter_confirm ? "meter_read" : "downscale",
     });
     if (result.path) fetchedPaths.set(c.uuid, result.path);
   }
 
-  const meter_ocr: { uuid: string; pass: boolean; detail: string }[] = [];
+  const meter_ocr: GuidePipelineResult["scripted"]["meter_ocr"] = [];
   const ocrPass = new Set<string>();
+  const pendingOcr: string[] = [];
+
   for (const c of classifications) {
     if (!c.needs_meter_ocr && !c.needs_meter_confirm) continue;
     const path = fetchedPaths.get(c.uuid) ?? null;
@@ -401,21 +508,44 @@ export async function runGuidePipeline(
       path,
       overrides.ocrExtract,
     );
-    meter_ocr.push({ uuid: ocr.uuid, pass: ocr.pass, detail: ocr.detail });
-    if (ocr.pass) ocrPass.add(c.uuid);
-    else {
-      c.needs_meter_confirm = false;
-      c.needs_meter_ocr = false;
-      if (c.category === "conditions_photo") {
-        c.category = "ignore";
+    meter_ocr.push({
+      uuid: ocr.uuid,
+      pass: ocr.pass,
+      available: ocr.available,
+      detail: ocr.detail,
+    });
+    if (ocr.pass) {
+      ocrPass.add(c.uuid);
+      continue;
+    }
+    c.needs_meter_confirm = false;
+    c.needs_meter_ocr = false;
+    if (!ocr.available) {
+      // No OCR tool → review, not meter.
+      c.category = "review";
+      c.destinations = [];
+      c.reasons.push("OCR unavailable — pending review (not a meter)");
+      pendingOcr.push(c.uuid);
+    } else {
+      // OCR ran but no %/degree → outdoor still becomes boulder/guide candidate.
+      const item = filledNew.find((i) => i.uuid === c.uuid);
+      const match = matches.find((m) => m.uuid === c.uuid);
+      if (item && match?.cluster?.kind === "outdoor") {
+        c.category = "guide_photo";
+        c.destinations = ["guide"];
+        c.reasons.push(
+          "OCR lacks meter marks — outdoor still → boulder/guide",
+        );
+      } else {
+        c.category = "review";
         c.destinations = [];
+        c.reasons.push("OCR lacks meter marks — not a meter");
       }
-      c.reasons.push("OCR pre-filter failed — skipped agentic meter read");
-      const p = fetchedPaths.get(c.uuid);
-      if (p) {
-        await fetchBackend.deleteOriginal(p);
-        fetchedPaths.delete(c.uuid);
-      }
+    }
+    const p = fetchedPaths.get(c.uuid);
+    if (p && c.category !== "guide_photo") {
+      await fetchBackend.deleteOriginal(p);
+      fetchedPaths.delete(c.uuid);
     }
   }
 
@@ -423,14 +553,15 @@ export async function runGuidePipeline(
   const agentic: AgenticWorkItem[] = [];
 
   for (const c of classifications) {
-    if (!c.needs_meter_confirm || !ocrPass.has(c.uuid)) continue;
+    if (!ocrPass.has(c.uuid) || c.category !== "conditions_photo") continue;
+    c.needs_meter_confirm = true;
     const reading = meterReadings.get(c.uuid);
     if (!reading) {
       agentic.push({
         kind: "meter_read",
         uuid: c.uuid,
         detail:
-          "AGENTIC: OCR pre-filter passed — read meter digits (air_c, rh, dew_c, optional rock_c) with vision; then dew check for Guide",
+          "AGENTIC: OCR pre-filter passed — read meter digits with vision; then dew check for Guide",
       });
       continue;
     }
@@ -455,8 +586,8 @@ export async function runGuidePipeline(
     );
   }
 
-  // CSV off by default — Coach reads conditions from Guide.
   if (
+    !dry &&
     cfg.write_conditions_csv &&
     cfg.conditions_csv_path &&
     conditions_rows.length
@@ -465,35 +596,50 @@ export async function runGuidePipeline(
   }
 
   const guide_entries: GuideManifestEntry[] = [];
+  const would_send: string[] = [];
   for (const c of classifications) {
     if (!c.destinations.includes("guide")) continue;
     if (c.category !== "guide_photo" && c.category !== "conditions_photo") {
       continue;
     }
     if (c.category === "conditions_photo" && !ocrPass.has(c.uuid)) continue;
-    const preview = fetchedPaths.get(c.uuid);
-    if (!preview) continue;
     const item = filledNew.find((i) => i.uuid === c.uuid)!;
     const match = matches.find((m) => m.uuid === c.uuid);
+    const preview =
+      fetchedPaths.get(c.uuid) ??
+      (dry ? join("/tmp", "climbing-import-downloads", `${c.uuid}.jpg`) : null);
+    if (!preview && !dry) continue;
+    would_send.push(c.uuid);
+    if (dry) continue; // no manifest entries written on dry-run
     guide_entries.push({
       uuid: c.uuid,
-      kind: c.category,
+      kind: c.category as "guide_photo" | "conditions_photo",
       date: item.date,
       place_name:
         match?.cluster?.name ?? item.photos_place_name ?? "unknown",
-      preview_path: preview,
+      preview_path: preview!,
     });
   }
 
-  let guide_handoff = {
+  let guide_handoff: GuidePipelineResult["scripted"]["guide_handoff"] = {
     ok: true,
-    detail: "skipped",
-    handed_off: [] as string[],
+    detail: dry ? "dry-run: no manifest write" : "skipped",
+    handed_off: [],
+    dry_run: dry,
+    pending_ocr: pendingOcr,
+    would_send,
   };
-  if (!overrides.skipGuideHandoff) {
-    guide_handoff = await guideSink.handoff(guide_entries);
-    if (guide_handoff.ok) {
-      for (const uuid of guide_handoff.handed_off) {
+
+  if (!dry && !overrides.skipGuideHandoff) {
+    const result = await guideSink.handoff(guide_entries);
+    guide_handoff = {
+      ...result,
+      dry_run: false,
+      pending_ocr: pendingOcr,
+      would_send,
+    };
+    if (result.ok) {
+      for (const uuid of result.handed_off) {
         const p = fetchedPaths.get(uuid);
         if (p) {
           await fetchBackend.deleteOriginal(p);
@@ -501,7 +647,19 @@ export async function runGuidePipeline(
         }
       }
     }
+  } else if (dry) {
+    guide_handoff.detail = pendingOcr.length
+      ? `dry-run: ${would_send.length} would-send, ${pendingOcr.length} pending OCR`
+      : `dry-run: ${would_send.length} would-send (no manifest write)`;
   }
+
+  // Confirmed meters → Sessions album (session videos added by Practice job).
+  const albumUuids = sessionsAlbumCandidates(classifications, ocrPass);
+  const album_ensured = await albumBackend.ensureAlbum(cfg.sessions_album);
+  const album_adds = await albumBackend.addToAlbum(
+    cfg.sessions_album,
+    albumUuids,
+  );
 
   const review = filterReviewForJob(filledNew, classifications, "guide");
   for (const r of review) {
@@ -513,45 +671,82 @@ export async function runGuidePipeline(
   }
   writeReviewQueue(cfg.review_queue_path, review);
 
-  if (!overrides.skipStateWrite && !cfg.dry_run) {
+  const pendingDates: string[] = [];
+  for (const c of classifications) {
+    if (pendingOcr.includes(c.uuid)) {
+      const item = filledNew.find((i) => i.uuid === c.uuid);
+      if (item) pendingDates.push(item.date);
+    }
+    if (
+      c.category === "conditions_photo" &&
+      ocrPass.has(c.uuid) &&
+      !meterReadings.has(c.uuid) &&
+      !guide_handoff.handed_off.includes(c.uuid)
+    ) {
+      const item = filledNew.find((i) => i.uuid === c.uuid);
+      if (item) pendingDates.push(item.date);
+    }
+  }
+
+  const live = !dry;
+  const query_cursor = computeQueryCursor({
+    dryRun: dry,
+    live,
+    pendingItemDates: pendingDates,
+  });
+
+  if (!overrides.skipStateWrite && !dry) {
     const pendingMeter = new Set(
       classifications
-        .filter((c) => c.needs_meter_confirm && ocrPass.has(c.uuid))
+        .filter(
+          (c) =>
+            c.category === "conditions_photo" &&
+            ocrPass.has(c.uuid) &&
+            !meterReadings.has(c.uuid),
+        )
         .map((c) => c.uuid),
     );
     const handed = new Set(guide_handoff.handed_off);
     const toMark: string[] = [];
     for (const c of classifications) {
-      if (c.category === "session_video") {
-        // Leave for the Practice job's state.
-        continue;
-      }
-      if (pendingMeter.has(c.uuid) && !meterReadings.has(c.uuid)) {
-        // Keep for agentic meter read; still mark if already handed to Guide.
-        if (!handed.has(c.uuid)) continue;
-      }
+      if (c.category === "session_video") continue;
+      if (pendingOcr.includes(c.uuid)) continue;
+      if (pendingMeter.has(c.uuid) && !handed.has(c.uuid)) continue;
       if (
         (c.category === "guide_photo" || c.category === "conditions_photo") &&
         c.destinations.includes("guide") &&
         !handed.has(c.uuid) &&
         !overrides.skipGuideHandoff
       ) {
-        continue; // failed / missing preview — retry
+        continue;
       }
       toMark.push(c.uuid);
     }
-    state = markProcessed(state, toMark);
-    state = markProcessed(state, deduped.dropped_uuids);
+    state = markProcessed(
+      state,
+      toMark,
+      fingerprintsForUuids(toMark, filledNew),
+    );
+    state = markProcessed(
+      state,
+      deduped.dropped_uuids,
+      fingerprintsForUuids(deduped.dropped_uuids, scan.deduped.items),
+    );
     saveState(cfg.state_path, state);
   }
 
-  // Leave pending agentic meter previews; delete the rest.
+  writeQueryCursor(overrides.queryCursorPath, query_cursor);
+
   for (const [uuid, path] of [...fetchedPaths]) {
     const c = classifications.find((x) => x.uuid === uuid);
-    if (c?.needs_meter_confirm && ocrPass.has(uuid) && !meterReadings.has(uuid)) {
+    if (
+      c?.category === "conditions_photo" &&
+      ocrPass.has(uuid) &&
+      !meterReadings.has(uuid)
+    ) {
       continue;
     }
-    await fetchBackend.deleteOriginal(path);
+    if (!dry) await fetchBackend.deleteOriginal(path);
     fetchedPaths.delete(uuid);
   }
 
@@ -567,17 +762,16 @@ export async function runGuidePipeline(
       guide_entries,
       guide_handoff,
       review,
+      album_ensured,
+      album_adds,
       downloads_planned,
       meter_ocr,
+      query_cursor,
     },
     agentic,
   };
 }
 
-/**
- * Backward-compatible entry: runs the Practice job.
- * Prefer runPracticePipeline / runGuidePipeline.
- */
 export async function runPipeline(
   metadataPath: string,
   config: PipelineConfig,
@@ -586,7 +780,6 @@ export async function runPipeline(
   return runPracticePipeline(metadataPath, config, overrides);
 }
 
-/** Pure scripted classification path for unit tests. */
 export function scriptedClassifyOnly(
   items: PhotoItem[],
   placesPath: string,

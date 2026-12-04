@@ -42,7 +42,7 @@ describe("lock", () => {
 });
 
 describe("state resume (partial sessions)", () => {
-  it("migrates v1 → v2 and tracks completed sessions", () => {
+  it("migrates v1 → v3 and tracks completed sessions", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-state2-"));
     const path = join(dir, "state.json");
     writeFileSync(
@@ -54,8 +54,9 @@ describe("state resume (partial sessions)", () => {
       }),
     );
     let state = loadState(path);
-    assert.equal(state.version, 2);
+    assert.equal(state.version, 3);
     assert.deepEqual(state.processed_uuids, ["a"]);
+    assert.deepEqual(state.processed_fingerprints, []);
     assert.deepEqual(state.completed_session_ids, []);
     state = markSessionsCompleted(state, ["2024-06-01::Example"]);
     saveState(path, state);
@@ -91,8 +92,9 @@ describe("state resume (partial sessions)", () => {
 
   it("emptyState starts clean", () => {
     const s = emptyState();
-    assert.equal(s.version, 2);
+    assert.equal(s.version, 3);
     assert.deepEqual(s.processed_uuids, []);
+    assert.deepEqual(s.processed_fingerprints, []);
     assert.deepEqual(markProcessed(s, ["x"]).processed_uuids, ["x"]);
   });
 });
