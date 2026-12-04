@@ -1,7 +1,8 @@
 [
   {
     "uuid": "vid-sends-1",
-    "filename": "IMG_1000.MOV",
+    "filename": "ABCDEF.MOV",
+    "original_filename": "IMG_1000.MOV",
     "date": "2024-06-01T14:00:00-04:00",
     "latitude": 40.0001,
     "longitude": -75.0001,
@@ -11,12 +12,17 @@
     "is_screen_recording": false,
     "uti": "com.apple.quicktime-movie",
     "type": "public.movie",
-    "original_size": 50000000,
-    "source_app": null
+    "original_filesize": 50000000,
+    "duration": 45,
+    "fingerprint": "fp-vid-sends-1",
+    "imported_by": [],
+    "hidden": false,
+    "intrash": false
   },
   {
     "uuid": "photo-no-gps",
-    "filename": "IMG_1001.HEIC",
+    "filename": "GHIJKL.HEIC",
+    "original_filename": "IMG_1001.HEIC",
     "date": "2024-06-01T14:10:00-04:00",
     "latitude": null,
     "longitude": null,
@@ -26,12 +32,14 @@
     "is_screen_recording": false,
     "uti": "public.heic",
     "type": "public.heic",
-    "original_size": 2000000,
-    "source_app": null
+    "original_filesize": 2000000,
+    "fingerprint": "fp-photo-no-gps",
+    "imported_by": []
   },
   {
     "uuid": "vid-after",
-    "filename": "IMG_1002.MOV",
+    "filename": "MNOPQR.MOV",
+    "original_filename": "IMG_1002.MOV",
     "date": "2024-06-01T14:20:00-04:00",
     "latitude": 40.0002,
     "longitude": -75.0002,
@@ -41,12 +49,15 @@
     "is_screen_recording": false,
     "uti": "com.apple.quicktime-movie",
     "type": "public.movie",
-    "original_size": 48000000,
-    "source_app": null
+    "original_filesize": 48000000,
+    "duration": 40,
+    "fingerprint": "fp-vid-after",
+    "imported_by": []
   },
   {
     "uuid": "guide-rock",
-    "filename": "IMG_1003.HEIC",
+    "filename": "STUVWX.HEIC",
+    "original_filename": "IMG_1003.HEIC",
     "date": "2024-06-01T14:30:00-04:00",
     "latitude": 40.0003,
     "longitude": -75.0003,
@@ -56,12 +67,14 @@
     "is_screen_recording": false,
     "uti": "public.heic",
     "type": "public.heic",
-    "original_size": 3000000,
-    "source_app": null
+    "original_filesize": 3000000,
+    "fingerprint": "fp-guide-rock",
+    "imported_by": []
   },
   {
     "uuid": "rigs-skip",
-    "filename": "IMG_1004.MOV",
+    "filename": "RIGS.MOV",
+    "original_filename": "IMG_1004.MOV",
     "date": "2024-06-01T15:00:00-04:00",
     "latitude": 40.0001,
     "longitude": -75.0001,
@@ -71,12 +84,14 @@
     "is_screen_recording": false,
     "uti": "com.apple.quicktime-movie",
     "type": "public.movie",
-    "original_size": 10000000,
-    "source_app": null
+    "original_filesize": 10000000,
+    "fingerprint": "fp-rigs",
+    "imported_by": []
   },
   {
     "uuid": "screenshot-map",
-    "filename": "IMG_1005.PNG",
+    "filename": "MAP.PNG",
+    "original_filename": "IMG_1005.PNG",
     "date": "2024-06-01T16:00:00-04:00",
     "latitude": null,
     "longitude": null,
@@ -86,12 +101,14 @@
     "is_screen_recording": false,
     "uti": "public.png",
     "type": "public.png",
-    "original_size": 400000,
-    "source_app": null
+    "original_filesize": 400000,
+    "fingerprint": "fp-map",
+    "imported_by": []
   },
   {
     "uuid": "screen-rec",
-    "filename": "IMG_1006.MP4",
+    "filename": "REC.MP4",
+    "original_filename": "IMG_1006.MP4",
     "date": "2024-06-01T16:30:00-04:00",
     "latitude": null,
     "longitude": null,
@@ -101,12 +118,14 @@
     "is_screen_recording": true,
     "uti": "public.mpeg-4",
     "type": "public.mpeg-4",
-    "original_size": 8000000,
-    "source_app": null
+    "original_filesize": 8000000,
+    "fingerprint": "fp-screen",
+    "imported_by": []
   },
   {
     "uuid": "whatsapp-plain",
-    "filename": "IMG_1007.JPG",
+    "filename": "WA.JPG",
+    "original_filename": "IMG_1007.JPG",
     "date": "2024-06-01T17:00:00-04:00",
     "latitude": null,
     "longitude": null,
@@ -116,12 +135,14 @@
     "is_screen_recording": false,
     "uti": "public.jpeg",
     "type": "public.jpeg",
-    "original_size": 500000,
-    "source_app": "WhatsApp"
+    "original_filesize": 500000,
+    "fingerprint": "fp-wa",
+    "imported_by": ["net.whatsapp.WhatsApp"]
   },
   {
     "uuid": "hike-rock-only",
-    "filename": "IMG_1008.HEIC",
+    "filename": "HIKE.HEIC",
+    "original_filename": "IMG_1008.HEIC",
     "date": "2024-06-02T10:00:00-04:00",
     "latitude": 40.0005,
     "longitude": -75.0005,
@@ -131,12 +152,14 @@
     "is_screen_recording": false,
     "uti": "public.heic",
     "type": "public.heic",
-    "original_size": 2500000,
-    "source_app": null
+    "original_filesize": 2500000,
+    "fingerprint": "fp-hike",
+    "imported_by": []
   },
   {
     "uuid": "offcluster-video",
-    "filename": "IMG_2000.MOV",
+    "filename": "OFF.MOV",
+    "original_filename": "IMG_2000.MOV",
     "date": "2024-06-03T12:00:00-04:00",
     "latitude": 41.5,
     "longitude": -73.5,
@@ -146,7 +169,10 @@
     "is_screen_recording": false,
     "uti": "com.apple.quicktime-movie",
     "type": "public.movie",
-    "original_size": 1000,
-    "source_app": null
+    "original_filesize": 12000000,
+    "duration": 30,
+    "fingerprint": "fp-off",
+    "imported_by": [],
+    "place_name": "Some Crag Overlook"
   }
 ]

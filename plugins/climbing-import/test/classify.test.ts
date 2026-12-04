@@ -39,6 +39,7 @@ describe("classifyItems fixture", () => {
   it("meter-labeled photo near session → conditions candidate needing confirm", () => {
     assert.equal(byUuid["photo-no-gps"].category, "conditions_photo");
     assert.equal(byUuid["photo-no-gps"].needs_meter_confirm, true);
+    assert.equal(byUuid["photo-no-gps"].needs_meter_ocr, true);
     assert.ok(byUuid["photo-no-gps"].destinations.includes("coach"));
     assert.ok(byUuid["photo-no-gps"].destinations.includes("guide"));
   });
@@ -75,16 +76,18 @@ describe("classifyItems fixture", () => {
     assert.deepEqual(byUuid["offcluster-video"].destinations, ["coach"]);
   });
 
-  it("guide photo from Sends scenery", () => {
-    assert.equal(byUuid["guide-rock"].category, "guide_photo");
-    assert.deepEqual(byUuid["guide-rock"].destinations, ["guide"]);
+  it("still near outdoor session becomes meter candidate (OCR filters later)", () => {
+    // Timing + outdoor place is the main meter signal; scenery stills near sessions
+    // are candidates until the free OCR pre-filter rejects them.
+    assert.equal(byUuid["guide-rock"].category, "conditions_photo");
+    assert.equal(byUuid["guide-rock"].needs_meter_ocr, true);
   });
 
   it("needsOriginalDownload only for practice/meter/frame", () => {
     assert.equal(needsOriginalDownload(byUuid["vid-sends-1"]), true);
     assert.equal(needsOriginalDownload(byUuid["photo-no-gps"]), true);
     assert.equal(needsOriginalDownload(byUuid["screen-rec"]), true);
-    assert.equal(needsOriginalDownload(byUuid["guide-rock"]), false);
+    assert.equal(needsOriginalDownload(byUuid["guide-rock"]), true);
     assert.equal(needsOriginalDownload(byUuid["screenshot-map"]), false);
   });
 

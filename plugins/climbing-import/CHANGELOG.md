@@ -2,9 +2,8 @@
 
 ## 0.1.0
 
-- Initial **climbing-import** plugin: scripted overnight pipeline over `osxphotos query --json` metadata.
-- Place fill-in, cluster match, classification/routing, Magnus dew-point check, conditions CSV, session grouping, Practice CLI wrapper, Sessions album ensure+add (memory tested; osascript UNTESTED), resumable state + run lock, review queue.
-- Keychain Infisical creds (`CLIMBING_IMPORT_KEYCHAIN_SERVICE`) injected into practice-import child only; configurable practice-import path + `CLIMBING_IMPORT_NODE_BIN`.
-- Pluggable media fetch: stub + PhotoKit helper (`video720` / `image` / mid-frame). Helper Mac-tested; launchd Photos path UNTESTED.
-- launchd plist: `StartCalendarInterval` 03:00 (fires on wake); `RunAtLoad` false; install script not run in this PR.
-- Unit tests with fixture JSON + mocked PhotoKit binary exit codes; Node 22+.
+- Initial **climbing-import** plugin after a real Mac dry run (517 items / 30 days).
+- osxphotos field mapping (`original_filename`, `original_filesize`, `imported_by`, `fingerprint`); fingerprint + trim dedupe; place-fill uses full neighbor pool.
+- Practice handoff wired (video720 paths, delete after); only exit 0 completes sessions; Osascript album backend on Darwin; incremental `--added-after` / `--added-in-last` query.
+- Classification: outdoor confident videos, mixed/tiny review rules, meter timing+place + OCR pre-filter, Practice-album skip, configurable `excluded_albums` / mixed `counts_as_climbing`.
+- Keychain Infisical → practice-import child; launchd 03:00 + PATH/`NODE_BIN`; unit tests (Node 22+).

@@ -1,0 +1,13 @@
+{
+  "excluded_albums": ["Rigs"],
+  "practice_album": "Practice",
+  "sessions_album": "Sessions",
+  "sends_album": "Sends",
+  "board_album": "Board",
+  "live_practice": false,
+  "conditions_window_min": 45,
+  "confident_video_bytes": 10000000,
+  "tiny_video_bytes": 3000000,
+  "tiny_video_seconds": 2,
+  "_comment_projects": "Owner decision: add \"Projects\" to excluded_albums to treat it like Rigs."
+}

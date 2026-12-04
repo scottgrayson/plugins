@@ -2,6 +2,10 @@
 # Install helpers for climbing-import.
 # HARD RULE for this PR: do NOT run this script on the owner's Mac yet.
 # It is shipped for later, owner-approved Mac setup.
+#
+# Typical order:
+#   bash scripts/install.sh --config
+#   bash scripts/install.sh --plist
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,10 +19,10 @@ usage() {
   cat <<EOF
 Usage: scripts/install.sh [--config] [--plist] [--all]
 
-  --config   Create ~/.config/climbing-import, copy example places.json if missing,
+  --config   Create ~/.config/climbing-import, copy example places/config if missing,
              compile photokit-fetch, and run a first foreground Photos grant prompt
-  --plist    Render launchd plist with paths substituted and load it (macOS only)
-  --all      Both
+  --plist    Render launchd plist (03:00 StartCalendarInterval) and load it (macOS only)
+  --all      Both (--config then --plist)
 
 This script is intentionally NOT executed by CI or by the plugin authoring PR.
 Owner must approve Mac installation steps later.
@@ -56,8 +60,11 @@ compile_photokit() {
   chmod +x "$HELPER_BIN"
 }
 
-# Photos permission is attributed to the responsible process. Under launchd the
-# binary needs its own one-time grant — trigger that with a foreground run now.
+# Photos permission is attributed to the responsible process.
+# Terminal runs work when Terminal has Photos access (helper Mac-tested).
+# Under launchd, Photos access via a responsible app remains UNTESTED; this
+# foreground probe still attempts a binary-level TCC prompt (may exit 4 for
+# the all-zero UUID after the prompt — that is expected).
 grant_photos_foreground() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
     return 0
@@ -68,15 +75,14 @@ grant_photos_foreground() {
   fi
   local probe_out="$CONFIG_DIR/.photos-grant-probe.jpg"
   echo "Foreground Photos grant: approve Photos access for photokit-fetch if prompted."
-  echo "(Terminal-attributed access is not enough for launchd; this binary needs its own grant.)"
-  # Intentionally may exit 3/4 — the goal is the TCC prompt on first run.
+  echo "Note: launchd Photos access via a responsible app is UNTESTED; see README."
   set +e
   "$HELPER_BIN" --uuid "00000000-0000-0000-0000-000000000000" --out "$probe_out" --mode image
   local rc=$?
   set -e
   rm -f "$probe_out"
   case "$rc" in
-    0|3|4) echo "Photos grant probe finished (exit $rc)" ;;
+    0|3|4) echo "Photos grant probe finished (exit $rc; exit 4 = asset not found after prompt is OK)" ;;
     *) echo "Photos grant probe exit $rc (continue if you already granted access)" >&2 ;;
   esac
 }
@@ -89,10 +95,18 @@ if [[ $do_config -eq 1 ]]; then
   else
     echo "keep existing $CONFIG_DIR/places.json"
   fi
+  if [[ ! -f "$CONFIG_DIR/config.json" ]]; then
+    cp "$ROOT/examples/config.example.json" "$CONFIG_DIR/config.json"
+    echo "wrote $CONFIG_DIR/config.json (decide excluded_albums / Projects, live_practice)"
+  else
+    echo "keep existing $CONFIG_DIR/config.json"
+  fi
   chmod +x "$ROOT/bin/climbing-import" "$ROOT/scripts/run-overnight.sh" || true
   (cd "$ROOT" && npm install --no-fund --no-audit && npm run build)
   compile_photokit
   grant_photos_foreground
+  echo "Store Infisical Keychain items (service climbing-import): INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET"
+  echo "practice-import pulls PRACTICE_MCP_WRITE_KEY from Infisical — do not put it in the plist."
 fi
 
 if [[ $do_plist -eq 1 ]]; then
@@ -101,7 +115,7 @@ if [[ $do_plist -eq 1 ]]; then
     exit 1
   fi
   if [[ ! -x "$HELPER_BIN" ]]; then
-    echo "compile the PhotoKit helper before loading launchd (scripts/install.sh --config)" >&2
+    echo "compile the PhotoKit helper first: scripts/install.sh --config" >&2
     exit 1
   fi
   mkdir -p "$LAUNCH_AGENTS"
@@ -112,6 +126,5 @@ if [[ $do_plist -eq 1 ]]; then
     "$ROOT/launchd/${LABEL}.plist" >"$rendered"
   launchctl unload "$rendered" 2>/dev/null || true
   launchctl load "$rendered"
-  echo "loaded $rendered (runs ~02:15 local) — UNTESTED overnight path"
-  echo "NOTE: set PRACTICE_MCP_WRITE_KEY in the LaunchAgent environment yourself; never commit it."
+  echo "loaded $rendered (StartCalendarInterval 03:00 local; fires on wake) — UNTESTED overnight path"
 fi

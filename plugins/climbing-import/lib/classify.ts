@@ -1,10 +1,12 @@
 /**
  * SCRIPTED: Metadata-only classification and routing.
- * Conditions candidates are flagged for agentic image confirmation — never timing alone.
- * When unsure about a climbing video, CAPTURE (import + review) rather than ignore.
- * No person recognition. File size does not predict whose climb it is.
+ * Meter candidates: timing + same outdoor place is the main signal (labels secondary);
+ * agentic meter read stays behind a free OCR pre-filter.
+ * When unsure about a climbing video, CAPTURE (import + review) rather than ignore —
+ * except mixed places without climbing / tiny videos.
  */
 
+import { placeCountsAsClimbing } from "./clusters.js";
 import { minutesBetween } from "./geo.js";
 import type {
   Category,
@@ -16,10 +18,14 @@ import type {
 
 export interface ClassifyOptions {
   sendsAlbum?: string;
-  rigsAlbum?: string;
   boardAlbum?: string;
-  /** Minutes around session videos to mark conditions candidates (default 45). */
+  practiceAlbum?: string;
+  /** Albums excluded from session import (Rigs, optionally Projects). */
+  excludedAlbums?: string[];
   conditionsWindowMin?: number;
+  confidentVideoBytes?: number;
+  tinyVideoBytes?: number;
+  tinyVideoSeconds?: number;
 }
 
 const CLIMBING_LABELS = new Set([
@@ -30,7 +36,8 @@ const CLIMBING_LABELS = new Set([
   "trad climbing",
 ]);
 
-const METER_LABELS = new Set(["dial", "timepiece", "thermometer", "machine"]);
+/** Tight meter label list — no Machine / Appliance. */
+const METER_LABELS = new Set(["dial", "timepiece", "thermometer"]);
 
 const GUIDE_LABELS = new Set(["scenery", "landscape", "rock", "mountain", "cliff"]);
 
@@ -42,7 +49,12 @@ function hasAlbum(item: PhotoItem, name: string): boolean {
   return lower(item.albums).includes(name.toLowerCase());
 }
 
-function isVideo(item: PhotoItem): boolean {
+function hasAnyAlbum(item: PhotoItem, names: string[]): boolean {
+  const a = lower(item.albums);
+  return names.some((n) => a.includes(n.toLowerCase()));
+}
+
+export function isVideo(item: PhotoItem): boolean {
   if (item.is_screen_recording) return true;
   const t = `${item.type ?? ""} ${item.uti ?? ""}`.toLowerCase();
   if (t.includes("movie") || t.includes("video") || t.includes("mpeg")) {
@@ -63,7 +75,7 @@ function isImage(item: PhotoItem): boolean {
 function isPngScreenshot(item: PhotoItem): boolean {
   if (!item.is_screenshot) return false;
   const t = `${item.type ?? ""} ${item.uti ?? ""} ${item.filename}`.toLowerCase();
-  return t.includes("png");
+  return t.includes("png") || /\.png$/i.test(item.filename);
 }
 
 function sourceIsWhatsApp(item: PhotoItem): boolean {
@@ -83,29 +95,38 @@ function hasMeterLabel(item: PhotoItem): boolean {
   return lower(item.labels).some((l) => METER_LABELS.has(l));
 }
 
-function inSends(item: PhotoItem, sendsAlbum: string): boolean {
-  return hasAlbum(item, sendsAlbum);
+function isPracticeClip(item: PhotoItem, practiceAlbum: string): boolean {
+  if (hasAlbum(item, practiceAlbum)) return true;
+  return /^practice[-_]/i.test(item.filename);
 }
 
-function secondSignal(
+function isTinyVideo(
   item: PhotoItem,
-  match: ClusterMatch | undefined,
-  climbingNeighbor: boolean,
-  sendsAlbum: string,
+  tinyBytes: number,
+  tinySeconds: number,
 ): boolean {
-  if (inSends(item, sendsAlbum)) return true;
-  if (match?.cluster) return true;
-  if (climbingNeighbor) return true;
+  if (!isVideo(item)) return false;
+  const size = item.original_size ?? null;
+  const dur = item.duration_s ?? null;
+  if (size != null && size < tinyBytes) return true;
+  if (dur != null && dur < tinySeconds) return true;
   return false;
 }
 
-/** Stronger than cluster alone — used when the only label is 'Rock Climbing' (hike ambiguity). */
 function strongSecondSignal(
   item: PhotoItem,
   climbingNeighbor: boolean,
   sendsAlbum: string,
 ): boolean {
-  return inSends(item, sendsAlbum) || climbingNeighbor;
+  return hasAlbum(item, sendsAlbum) || climbingNeighbor;
+}
+
+function outdoorPlace(match: ClusterMatch | undefined): boolean {
+  return match?.cluster?.kind === "outdoor";
+}
+
+function mixedPlace(match: ClusterMatch | undefined): boolean {
+  return match?.cluster?.kind === "mixed";
 }
 
 function classifyOne(
@@ -118,17 +139,33 @@ function classifyOne(
   const reasons: string[] = [];
   const destinations: Destination[] = [];
 
-  // Rigs album: excluded from session import.
-  if (hasAlbum(item, opts.rigsAlbum)) {
+  if (item.hidden || item.intrash) {
     return {
       uuid: item.uuid,
       category: "ignore",
       destinations: [],
-      reasons: [`album:${opts.rigsAlbum} excluded from session import`],
+      reasons: [item.hidden ? "hidden" : "in trash"],
     };
   }
 
-  // Screen recordings → review with mid-frame.
+  if (hasAnyAlbum(item, opts.excludedAlbums)) {
+    return {
+      uuid: item.uuid,
+      category: "ignore",
+      destinations: [],
+      reasons: [`excluded album (${opts.excludedAlbums.join("/")})`],
+    };
+  }
+
+  if (isPracticeClip(item, opts.practiceAlbum)) {
+    return {
+      uuid: item.uuid,
+      category: "ignore",
+      destinations: [],
+      reasons: ["Practice clip skipped"],
+    };
+  }
+
   if (item.is_screen_recording) {
     return {
       uuid: item.uuid,
@@ -139,11 +176,20 @@ function classifyOne(
     };
   }
 
-  // Text / map / blank PNG screenshots → ignore.
+  // PNG screenshots with climbing labels → review (not silent ignore).
+  if (item.is_screenshot && isPngScreenshot(item) && hasClimbingLabel(item)) {
+    return {
+      uuid: item.uuid,
+      category: "review",
+      destinations: [],
+      reasons: ["PNG screenshot with climbing label → review"],
+    };
+  }
+
   if (item.is_screenshot) {
     const labels = lower(item.labels);
     if (
-      labels.some((l) => l.includes("text") || l.includes("document") || l.includes("screenshot")) ||
+      labels.some((l) => l.includes("text") || l.includes("document")) ||
       labels.includes("map") ||
       isPngScreenshot(item)
     ) {
@@ -156,17 +202,17 @@ function classifyOne(
     }
   }
 
-  const sends = inSends(item, opts.sendsAlbum);
+  const sends = hasAlbum(item, opts.sendsAlbum);
   if (sends) reasons.push(`album:${opts.sendsAlbum}`);
 
   const climbingLabel = hasClimbingLabel(item);
   if (climbingLabel) reasons.push("label:climbing");
 
-  // WhatsApp: usually ignore; review if other climbing signals.
   if (sourceIsWhatsApp(item)) {
     const signals =
       sends ||
-      (climbingLabel && secondSignal(item, match, climbingNeighbor, opts.sendsAlbum)) ||
+      (climbingLabel &&
+        strongSecondSignal(item, climbingNeighbor, opts.sendsAlbum)) ||
       Boolean(match?.cluster && climbingLabel);
     if (!signals) {
       return {
@@ -184,15 +230,50 @@ function classifyOne(
     };
   }
 
-  // Videos of climbing → session for Coach (Practice). Indoor and outdoor both go.
+  // --- Videos ---
   if (isVideo(item)) {
+    if (isTinyVideo(item, opts.tinyVideoBytes, opts.tinyVideoSeconds)) {
+      return {
+        uuid: item.uuid,
+        category: "review",
+        destinations: [],
+        reasons: ["tiny/short video → review"],
+      };
+    }
+
+    // Mixed place without climbing label / counts_as_climbing → review only (no Practice).
+    if (mixedPlace(match) && !climbingLabel && !placeCountsAsClimbing(match?.cluster ?? null)) {
+      return {
+        uuid: item.uuid,
+        category: "review",
+        destinations: [],
+        reasons: ["mixed place without climbing → review only"],
+      };
+    }
+
+    // Large video in outdoor place → confident session.
+    const size = item.original_size ?? 0;
+    if (
+      outdoorPlace(match) &&
+      size >= opts.confidentVideoBytes &&
+      placeCountsAsClimbing(match?.cluster ?? null)
+    ) {
+      return {
+        uuid: item.uuid,
+        category: "session_video",
+        destinations: ["coach"],
+        reasons: [...reasons, "in outdoor place"],
+      };
+    }
+
     const rockOnly = hasOnlyRockClimbingLabel(item);
     const strong =
       sends ||
       (climbingLabel && !rockOnly) ||
-      (rockOnly && strongSecondSignal(item, climbingNeighbor, opts.sendsAlbum));
+      (rockOnly && strongSecondSignal(item, climbingNeighbor, opts.sendsAlbum)) ||
+      (climbingLabel && placeCountsAsClimbing(match?.cluster ?? null));
 
-    if (strong) {
+    if (strong && placeCountsAsClimbing(match?.cluster ?? null)) {
       return {
         uuid: item.uuid,
         category: "session_video",
@@ -201,18 +282,17 @@ function classifyOne(
       };
     }
 
-    // Rock Climbing only + cluster, no Sends/neighbor → capture + review (hike ambiguity).
-    if (rockOnly && match?.cluster) {
+    if (strong && !match?.cluster) {
+      // Off-place with climbing signal → capture + review (grouped into session later).
       return {
         uuid: item.uuid,
         category: "session_video",
         destinations: ["coach"],
-        reasons: [...reasons, "rock climbing video near cluster → capture + review"],
+        reasons: [...reasons, "off-place climbing video → capture + review"],
       };
     }
 
-    // Off-cluster / unsure: CAPTURE (import + flag review), do not ignore.
-    if (climbingLabel || match?.cluster || climbingNeighbor) {
+    if (sends || climbingLabel) {
       return {
         uuid: item.uuid,
         category: "session_video",
@@ -221,7 +301,16 @@ function classifyOne(
       };
     }
 
-    // No climbing signal at all on a random video.
+    // Off-place or mixed with no label → review only (no Practice fetch).
+    if (!match?.cluster || mixedPlace(match)) {
+      return {
+        uuid: item.uuid,
+        category: "review",
+        destinations: [],
+        reasons: ["off-place/mixed video without label → review"],
+      };
+    }
+
     return {
       uuid: item.uuid,
       category: "review",
@@ -230,33 +319,41 @@ function classifyOne(
     };
   }
 
-  // Photos
-  if (isImage(item) || item.is_screenshot === false) {
-    // Conditions candidates: timing near session videos + place + labels;
-    // must be confirmed by image (agentic) — never timing alone.
+  // --- Photos ---
+  if (isImage(item) || !item.is_screenshot) {
     const meterish = hasMeterLabel(item);
-    const placeOk = Boolean(match?.cluster);
-    if ((meterish && (nearSessionVideo || placeOk)) || (meterish && sends)) {
+    const outdoor = outdoorPlace(match);
+    // Timing + same outdoor place is the main meter signal; never in mixed places.
+    // Labels are secondary. Agentic confirm stays behind OCR pre-filter.
+    if (
+      outdoor &&
+      nearSessionVideo &&
+      !mixedPlace(match)
+    ) {
       return {
         uuid: item.uuid,
         category: "conditions_photo",
         destinations: ["coach", "guide"],
         reasons: [
           ...reasons,
-          meterish ? "meter label" : "conditions candidate",
-          "needs agentic meter confirm",
+          meterish ? "meter label + outdoor timing" : "timing + outdoor place",
+          "needs OCR pre-filter then agentic meter confirm",
         ],
         needs_meter_confirm: true,
+        needs_meter_ocr: true,
       };
     }
-    // Timing near session alone is NOT enough without labels/place meter signal.
-    if (nearSessionVideo && placeOk && !meterish) {
-      // Could be conditions but weak — leave for review rather than auto-conditions.
-      // Fall through to guide/ignore logic.
+    if (meterish && (outdoor || sends) && !mixedPlace(match)) {
+      return {
+        uuid: item.uuid,
+        category: "conditions_photo",
+        destinations: ["coach", "guide"],
+        reasons: [...reasons, "meter label", "needs OCR pre-filter then agentic meter confirm"],
+        needs_meter_confirm: true,
+        needs_meter_ocr: true,
+      };
     }
 
-    // 'Rock Climbing' alone: cluster is not enough (hikes) → review; no signal → ignore.
-    // Sends or climbing neighbor is a strong second signal → guide.
     if (hasOnlyRockClimbingLabel(item)) {
       if (strongSecondSignal(item, climbingNeighbor, opts.sendsAlbum)) {
         return {
@@ -282,8 +379,11 @@ function classifyOne(
       };
     }
 
-    if (sends || (climbingLabel && secondSignal(item, match, climbingNeighbor, opts.sendsAlbum))) {
-      // Climbing stills: guide by default (scenery/rock); not session video.
+    if (
+      sends ||
+      (climbingLabel &&
+        (match?.cluster || climbingNeighbor || hasAlbum(item, opts.sendsAlbum)))
+    ) {
       destinations.push("guide");
       return {
         uuid: item.uuid,
@@ -293,7 +393,6 @@ function classifyOne(
       };
     }
 
-    // Town / scenery with no climbing signal → ignore; weak guide labels near cluster → guide.
     const guideish = lower(item.labels).some((l) => GUIDE_LABELS.has(l));
     if (guideish && match?.cluster) {
       return {
@@ -336,33 +435,33 @@ export function classifyItems(
 ): Classification[] {
   const opts: Required<ClassifyOptions> = {
     sendsAlbum: options.sendsAlbum ?? "Sends",
-    rigsAlbum: options.rigsAlbum ?? "Rigs",
     boardAlbum: options.boardAlbum ?? "Board",
+    practiceAlbum: options.practiceAlbum ?? "Practice",
+    excludedAlbums: options.excludedAlbums ?? ["Rigs"],
     conditionsWindowMin: options.conditionsWindowMin ?? 45,
+    confidentVideoBytes: options.confidentVideoBytes ?? 10_000_000,
+    tinyVideoBytes: options.tinyVideoBytes ?? 3_000_000,
+    tinyVideoSeconds: options.tinyVideoSeconds ?? 2,
   };
 
   const matchByUuid = new Map(matches.map((m) => [m.uuid, m]));
 
-  // First pass: find clear climbing videos for neighbor + conditions timing.
   const provisionalClimbing = new Set<string>();
   for (const item of items) {
-    if (hasAlbum(item, opts.rigsAlbum)) continue;
+    if (hasAnyAlbum(item, opts.excludedAlbums)) continue;
+    if (isPracticeClip(item, opts.practiceAlbum)) continue;
     if (item.is_screen_recording) continue;
     if (!isVideo(item)) continue;
-    if (inSends(item, opts.sendsAlbum) || hasClimbingLabel(item)) {
+    if (hasAlbum(item, opts.sendsAlbum) || hasClimbingLabel(item)) {
       provisionalClimbing.add(item.uuid);
     }
-  }
-
-  function hasClimbingNeighbor(item: PhotoItem): boolean {
-    for (const other of items) {
-      if (other.uuid === item.uuid) continue;
-      if (!provisionalClimbing.has(other.uuid)) continue;
-      if (minutesBetween(item.date, other.date) <= opts.conditionsWindowMin) {
-        return true;
-      }
+    const m = matchByUuid.get(item.uuid);
+    if (
+      outdoorPlace(m) &&
+      (item.original_size ?? 0) >= opts.confidentVideoBytes
+    ) {
+      provisionalClimbing.add(item.uuid);
     }
-    return false;
   }
 
   function nearSessionVideo(item: PhotoItem): boolean {
@@ -374,6 +473,10 @@ export function classifyItems(
       }
     }
     return false;
+  }
+
+  function hasClimbingNeighbor(item: PhotoItem): boolean {
+    return nearSessionVideo(item);
   }
 
   const out: Classification[] = [];
@@ -389,7 +492,6 @@ export function classifyItems(
     );
   }
 
-  // Promote uncertain videos that now have a classified climbing neighbor in the same window.
   const climbingNow = new Set(
     out.filter((c) => c.category === "session_video").map((c) => c.uuid),
   );
@@ -397,6 +499,9 @@ export function classifyItems(
     if (c.category !== "review") return c;
     const item = items.find((i) => i.uuid === c.uuid);
     if (!item || !isVideo(item) || item.is_screen_recording) return c;
+    if (mixedPlace(matchByUuid.get(item.uuid)) && !hasClimbingLabel(item)) {
+      return c;
+    }
     for (const other of items) {
       if (!climbingNow.has(other.uuid)) continue;
       if (minutesBetween(item.date, other.date) <= opts.conditionsWindowMin) {
@@ -412,12 +517,12 @@ export function classifyItems(
   });
 }
 
-/** Items that need a media fetch (video720 / JPEG / mid-frame) — not full originals for Practice. */
+/** Items that need a media fetch (video720 / JPEG / mid-frame). */
 export function needsOriginalDownload(c: Classification): boolean {
   if (c.category === "session_video" && c.destinations.includes("coach")) {
     return true;
   }
-  if (c.needs_meter_confirm) return true;
+  if (c.needs_meter_confirm || c.needs_meter_ocr) return true;
   if (c.needs_mid_frame) return true;
   return false;
 }

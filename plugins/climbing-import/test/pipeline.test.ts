@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -208,6 +208,8 @@ describe("runPipeline integration (scripted)", () => {
     const result = await runPipeline(FIXTURE, config, {
       fetch: new StubFetchBackend(),
       albums: new MemoryAlbumBackend(),
+      preferMemoryAlbums: true,
+      ocrExtract: async () => "36% 4.9C",
       meterReadings: new Map([
         [
           "photo-no-gps",
@@ -230,29 +232,36 @@ describe("runPipeline integration (scripted)", () => {
 
   it("second run with state skips processed", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-pipe2-"));
-    // Copy fixture to mutable path so we can rely on same uuids
     const meta = join(dir, "meta.json");
     writeFileSync(meta, readFileSync(FIXTURE));
+    const bin = join(dir, "practice-import");
+    writeFileSync(bin, "#!/usr/bin/env bash\nexit 0\n");
+    chmodSync(bin, 0o755);
+    process.env.CLIMBING_IMPORT_PRACTICE_BIN = bin;
     const config = resolveConfig({
       places_path: PLACES,
       state_path: join(dir, "state.json"),
       conditions_csv_path: join(dir, "conditions.csv"),
       review_queue_path: join(dir, "review.json"),
       dry_run: false,
+      live_practice: false,
     });
     const first = await runPipeline(meta, config, {
-      skipPractice: true,
-      completeSessionsOnDryRun: true,
       albums: new MemoryAlbumBackend(),
+      preferMemoryAlbums: true,
+      ocrExtract: async () => "36%",
     });
     assert.ok(first.scripted.new_items > 0);
-    assert.ok(first.scripted.album_ensured.created || first.scripted.album_ensured.existed);
+    assert.ok(
+      first.scripted.album_ensured.created || first.scripted.album_ensured.existed,
+    );
     assert.ok(first.scripted.sessions_completed.length > 0);
     const second = await runPipeline(meta, config, {
-      skipPractice: true,
-      completeSessionsOnDryRun: true,
       albums: new MemoryAlbumBackend(),
+      preferMemoryAlbums: true,
+      ocrExtract: async () => "36%",
     });
     assert.equal(second.scripted.new_items, 0);
+    delete process.env.CLIMBING_IMPORT_PRACTICE_BIN;
   });
 });

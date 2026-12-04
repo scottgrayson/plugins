@@ -11,10 +11,17 @@ export interface PlaceCluster {
   /** Radius in meters. Items just over 500 m from center still count when within radius. */
   radius_m: number;
   kind: PlaceKind;
+  /**
+   * For mixed places: when true, treat as a climbing venue for Practice routing.
+   * Default false — mixed places without climbing labels stay review-only.
+   * Owner decides per place in places.json (outside this repo).
+   */
+  counts_as_climbing?: boolean;
 }
 
 export interface PhotoItem {
   uuid: string;
+  /** Prefer osxphotos `original_filename` (IMG_####); not the internal UUID filename. */
   filename: string;
   /** ISO-8601 datetime with timezone when available. */
   date: string;
@@ -27,10 +34,18 @@ export interface PhotoItem {
   uti?: string | null;
   /** MIME / media type hint (e.g. public.movie, public.jpeg). */
   type?: string | null;
-  /** Original file size in bytes when known. */
+  /** Original file size in bytes (`original_filesize` from osxphotos). */
   original_size?: number | null;
-  /** Source app when known (e.g. WhatsApp). */
+  /** Duration in seconds when known (videos). */
+  duration_s?: number | null;
+  /** Source app hint (derived from imported_by / WhatsApp album). */
   source_app?: string | null;
+  /** osxphotos fingerprint for dedupe. */
+  fingerprint?: string | null;
+  /** Photos place name when off-cluster (from osxphotos place/reverse geocode fields). */
+  photos_place_name?: string | null;
+  hidden?: boolean;
+  intrash?: boolean;
 }
 
 export type PlaceFillMethod =
@@ -63,8 +78,10 @@ export interface Classification {
   category: Category;
   destinations: Destination[];
   reasons: string[];
-  /** True when timing/place/labels suggest conditions but image confirmation is still required (agentic). */
+  /** True when timing/place suggest conditions; still needs OCR pre-filter + agentic confirm. */
   needs_meter_confirm?: boolean;
+  /** Run free scripted OCR pre-filter before agentic meter read. */
+  needs_meter_ocr?: boolean;
   /** Screen recordings: extract one mid-frame for review. */
   needs_mid_frame?: boolean;
 }
@@ -73,7 +90,7 @@ export interface ClusterMatch {
   uuid: string;
   cluster: PlaceCluster | null;
   distance_m: number | null;
-  /** For mixed clusters: indoor vs outdoor decided from labels / Board album, not place. */
+  /** For mixed clusters: indoor vs outdoor from labels / Board album, not place kind alone. */
   environment: "indoor" | "outdoor" | "unknown";
 }
 
@@ -133,15 +150,27 @@ export interface PipelineConfig {
   board_album: string;
   sends_album: string;
   sessions_album: string;
-  rigs_album: string;
+  /** Albums excluded from session import (default includes Rigs; Projects is owner decision). */
+  excluded_albums: string[];
+  practice_album: string;
   neighbor_window_min: number;
   neighbor_max_separation_m: number;
   onesided_window_min: number;
   session_window_min: number;
+  conditions_window_min: number;
+  /** Videos at/above this size (bytes) in an outdoor place → confident session. */
+  confident_video_bytes: number;
+  /** Videos under this size (bytes) → ignore/review. */
+  tiny_video_bytes: number;
+  /** Videos under this duration (seconds) → ignore/review. */
+  tiny_video_seconds: number;
   dew_tolerance_c: number;
   rock_temp_min_c: number;
   rock_temp_max_c: number;
+  /** When true, Practice is invoked with --dry-run (no live upload). */
   dry_run: boolean;
+  /** When true and not dry_run, invoke practice-import for real (needs Infisical env). */
+  live_practice: boolean;
 }
 
 export const DEFAULT_PIPELINE_CONFIG: Omit<
@@ -151,13 +180,20 @@ export const DEFAULT_PIPELINE_CONFIG: Omit<
   board_album: "Board",
   sends_album: "Sends",
   sessions_album: "Sessions",
-  rigs_album: "Rigs",
+  // Owner may add "Projects" in ~/.config/climbing-import/config.json — undecided here.
+  excluded_albums: ["Rigs"],
+  practice_album: "Practice",
   neighbor_window_min: 30,
   neighbor_max_separation_m: 300,
   onesided_window_min: 15,
   session_window_min: 90,
+  conditions_window_min: 45,
+  confident_video_bytes: 10_000_000,
+  tiny_video_bytes: 3_000_000,
+  tiny_video_seconds: 2,
   dew_tolerance_c: 0.3,
   rock_temp_min_c: -20,
   rock_temp_max_c: 60,
   dry_run: false,
+  live_practice: false,
 };

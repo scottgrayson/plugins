@@ -38,7 +38,21 @@ function validatePlace(p: PlaceCluster): PlaceCluster {
   if (kind !== "outdoor" && kind !== "indoor" && kind !== "mixed") {
     throw new Error(`place ${p.name} invalid kind`);
   }
-  return { name: p.name, lat: p.lat, lon: p.lon, radius_m: p.radius_m, kind };
+  return {
+    name: p.name,
+    lat: p.lat,
+    lon: p.lon,
+    radius_m: p.radius_m,
+    kind,
+    counts_as_climbing: p.counts_as_climbing,
+  };
+}
+
+/** Outdoor/indoor always count; mixed only when counts_as_climbing is true. */
+export function placeCountsAsClimbing(cluster: PlaceCluster | null): boolean {
+  if (!cluster) return false;
+  if (cluster.kind === "outdoor" || cluster.kind === "indoor") return true;
+  return Boolean(cluster.counts_as_climbing);
 }
 
 /**
@@ -66,23 +80,22 @@ export function matchCluster(
     : { cluster: null, distance_m: null };
 }
 
-const INDOOR_LABELS = new Set([
+const INDOOR_CLIMBING_LABELS = new Set([
   "bouldering",
   "indoor",
   "climbing gym",
-  "machine",
 ]);
 
-const OUTDOOR_LABELS = new Set([
+const OUTDOOR_CLIMBING_LABELS = new Set([
   "rock climbing",
-  "outdoor",
-  "hiking",
-  "mountain",
+  "sport climbing",
+  "trad climbing",
+  "climbing",
 ]);
 
 /**
- * Mixed clusters decide indoor vs outdoor from labels and a configurable Board album,
- * not from the place center itself.
+ * Mixed clusters decide indoor vs outdoor from Board album / climbing labels —
+ * not from a bare "Outdoor" label alone.
  */
 export function resolveEnvironment(
   item: PhotoItem,
@@ -98,17 +111,15 @@ export function resolveEnvironment(
   if (albums.includes(boardAlbum.toLowerCase())) return "indoor";
 
   const labels = item.labels.map((l) => l.toLowerCase());
-  const indoorHit = labels.some((l) => INDOOR_LABELS.has(l));
-  const outdoorHit = labels.some((l) => OUTDOOR_LABELS.has(l));
+  const indoorHit = labels.some((l) => INDOOR_CLIMBING_LABELS.has(l));
+  const outdoorHit = labels.some((l) => OUTDOOR_CLIMBING_LABELS.has(l));
   if (indoorHit && !outdoorHit) return "indoor";
   if (outdoorHit && !indoorHit) return "outdoor";
   if (indoorHit && outdoorHit) {
-    // Prefer indoor when Board-ish labels (Machine/Bouldering) win ties.
-    if (labels.includes("machine") || labels.includes("bouldering")) {
-      return "indoor";
-    }
+    if (labels.includes("bouldering")) return "indoor";
     return "outdoor";
   }
+  // Bare "outdoor" / hiking on a mixed place does NOT set session environment.
   return "unknown";
 }
 
