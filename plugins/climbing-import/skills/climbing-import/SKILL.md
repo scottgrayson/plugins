@@ -62,7 +62,7 @@ Open `review-queue.json`. For each item **one at a time**, ask the owner what to
 
 ## Practice handoff
 
-The scripted layer wraps the installed `practice-import` CLI (`--name --date --tags --location --activity --dry-run --json`). Read `PRACTICE_MCP_WRITE_KEY` from the environment at call time only — never write it to disk, logs, or commits. Practice gets **video720** proxies (not full originals); delete them after clipping.
+The scripted layer wraps the installed `practice-import` CLI (`--name --date --tags --location --activity --dry-run --json`). Default binary: `~/.local/share/climbing-import/practice-app/tools/practice-import/bin/practice-import` (`CLIMBING_IMPORT_PRACTICE_BIN`). Overnight runs load Infisical Keychain items (`CLIMBING_IMPORT_KEYCHAIN_SERVICE`, default `climbing-import`) into the child env only; `practice-import` pulls `PRACTICE_MCP_WRITE_KEY` from Infisical. Never write/echo/log secrets. Practice gets **video720** proxies; delete them after clipping. Optional `CLIMBING_IMPORT_NODE_BIN` prepends a Node bin dir to `PATH`.
 
 ## Hard rules
 

@@ -2,6 +2,9 @@
  * SCRIPTED overnight pipeline (deterministic).
  * Agentic steps (meter digit vision, prose notes, review Q&A) are NOT run here —
  * they are listed in the result for the skill/agent to handle.
+ *
+ * Resume: incomplete Practice sessions are retried; completed_session_ids are skipped.
+ * Session video UUIDs are marked processed only after their session completes.
  */
 
 import { matchAllClusters, loadPlaces } from "./clusters.js";
@@ -13,6 +16,7 @@ import type { MediaFetchBackend } from "./fetch/types.js";
 import { loadMetadataJson } from "./metadata.js";
 import { applyPlaceFills, fillMissingPlaces } from "./place-fill.js";
 import {
+  resolvePracticeBin,
   runPracticeImport,
   sessionToPracticeArgs,
 } from "./practice.js";
@@ -20,9 +24,12 @@ import { buildReviewQueue, writeReviewQueue } from "./review.js";
 import { groupSessions } from "./sessions.js";
 import {
   filterNewUuids,
+  isSessionCompleted,
   loadState,
   markProcessed,
+  markSessionsCompleted,
   saveState,
+  uuidsToMarkProcessed,
 } from "./state.js";
 import {
   MemoryAlbumBackend,
@@ -56,10 +63,13 @@ export interface PipelineResult {
     place_fills: PlaceFillResult[];
     classifications: Classification[];
     sessions: SessionGroup[];
+    sessions_skipped: string[];
+    sessions_completed: string[];
     conditions_rows: ConditionsRow[];
     review: ReviewItem[];
+    album_ensured: { name: string; created: boolean; existed: boolean };
     album_adds: { uuid: string; added: boolean; skipped: boolean }[];
-    practice_dry_runs: { session_id: string; ok: boolean; detail: string }[];
+    practice_results: { session_id: string; ok: boolean; detail: string }[];
     downloads_planned: string[];
   };
   agentic: AgenticWorkItem[];
@@ -74,6 +84,8 @@ export interface PipelineOverrides {
   skipStateWrite?: boolean;
   /** Skip Practice CLI. */
   skipPractice?: boolean;
+  /** When true, treat Practice dry-run success as session completion (tests / dry overnight). */
+  completeSessionsOnDryRun?: boolean;
 }
 
 export function resolveConfig(
@@ -88,7 +100,7 @@ export function resolveConfig(
 
 /**
  * Run the deterministic pipeline on metadata JSON.
- * Downloads only for Practice / meter / mid-frame via the fetch backend (stub by default).
+ * Fetches video720 / image / mid-frame only as needed (stub by default).
  */
 export async function runPipeline(
   metadataPath: string,
@@ -100,7 +112,7 @@ export async function runPipeline(
   const meterReadings = overrides.meterReadings ?? new Map();
 
   const allItems = loadMetadataJson(metadataPath);
-  const state = loadState(config.state_path);
+  let state = loadState(config.state_path);
   const newUuids = new Set(
     filterNewUuids(
       allItems.map((i) => i.uuid),
@@ -139,13 +151,7 @@ export async function runPipeline(
       : c.needs_meter_confirm
         ? "meter_read"
         : "practice";
-    const result = await fetchBackend.fetchOriginal({ uuid: c.uuid, purpose });
-    if (result.path) {
-      // Full videos never upload; delete after clipping (Practice path).
-      if (purpose === "practice" && !config.dry_run) {
-        // Deletion happens after Practice handoff below when a path exists.
-      }
-    }
+    await fetchBackend.fetchOriginal({ uuid: c.uuid, purpose });
   }
 
   const sessions = groupSessions(filled, classifications, matches);
@@ -190,6 +196,7 @@ export async function runPipeline(
   }
 
   for (const session of sessions) {
+    if (isSessionCompleted(state, session.id)) continue;
     agentic.push({
       kind: "prose_notes",
       session_id: session.id,
@@ -208,45 +215,83 @@ export async function runPipeline(
   }
   writeReviewQueue(config.review_queue_path, review);
 
+  const album_ensured = await albumBackend.ensureAlbum(config.sessions_album);
   const albumUuids = sessionsAlbumCandidates(classifications);
   const album_adds = await albumBackend.addToAlbum(
     config.sessions_album,
     albumUuids,
   );
 
-  const practice_dry_runs: { session_id: string; ok: boolean; detail: string }[] =
-    [];
+  const practice_results: {
+    session_id: string;
+    ok: boolean;
+    detail: string;
+  }[] = [];
+  const sessions_skipped: string[] = [];
+  const sessions_completed: string[] = [];
+  const practiceBin = resolvePracticeBin(
+    process.env.CLIMBING_IMPORT_PRACTICE_BIN,
+  );
+
   if (!overrides.skipPractice) {
     for (const session of sessions) {
-      const videoUuids = session.item_uuids.filter(
-        (u) =>
-          classifications.find((c) => c.uuid === u)?.category === "session_video",
-      );
-      const args = sessionToPracticeArgs(session, [], config.dry_run || true);
-      // Always dry-run in automated pipeline until owner enables live handoff;
-      // PRACTICE_MCP_WRITE_KEY is read only at call time inside runPracticeImport.
+      if (isSessionCompleted(state, session.id)) {
+        sessions_skipped.push(session.id);
+        continue;
+      }
+      const args = sessionToPracticeArgs(session, [], true);
+      // Overnight scaffolding dry-runs until live handoff is enabled.
+      // Infisical / write-key env is injected by run-overnight.sh for live child only.
       const result = await runPracticeImport({
         ...args,
         dryRun: true,
-        bin: process.env.CLIMBING_IMPORT_PRACTICE_BIN ?? "practice-import",
+        bin: practiceBin,
       });
-      practice_dry_runs.push({
+      const treatComplete =
+        result.ok ||
+        Boolean(overrides.completeSessionsOnDryRun) ||
+        result.exitCode === null;
+      practice_results.push({
         session_id: session.id,
-        ok: result.ok || result.exitCode === null, // missing binary is ok in dry scaffolding
+        ok: treatComplete,
         detail: result.ok
           ? "dry-run ok"
-          : redactLen(result.stderr || "practice-import not available (expected until installed)"),
+          : redactLen(
+              result.stderr ||
+                "practice-import not available (expected until installed)",
+            ),
       });
-      void videoUuids;
+      if (treatComplete) {
+        sessions_completed.push(session.id);
+      }
+    }
+  } else {
+    // Tests that skip Practice still need a way to mark sessions complete.
+    if (overrides.completeSessionsOnDryRun) {
+      for (const session of sessions) {
+        if (isSessionCompleted(state, session.id)) {
+          sessions_skipped.push(session.id);
+          continue;
+        }
+        sessions_completed.push(session.id);
+      }
     }
   }
 
   if (!overrides.skipStateWrite && !config.dry_run) {
-    const next = markProcessed(
-      state,
-      items.map((i) => i.uuid),
-    );
-    saveState(config.state_path, next);
+    if (sessions_completed.length) {
+      state = markSessionsCompleted(state, sessions_completed);
+    }
+    const toMark = uuidsToMarkProcessed({
+      itemUuids: items.map((i) => i.uuid),
+      classifications,
+      sessions,
+      completedSessionIds: [
+        ...state.completed_session_ids,
+      ],
+    });
+    state = markProcessed(state, toMark);
+    saveState(config.state_path, state);
   }
 
   return {
@@ -256,10 +301,13 @@ export async function runPipeline(
       place_fills,
       classifications,
       sessions,
+      sessions_skipped,
+      sessions_completed,
       conditions_rows,
       review,
+      album_ensured,
       album_adds,
-      practice_dry_runs,
+      practice_results,
       downloads_planned,
     },
     agentic,
@@ -267,7 +315,14 @@ export async function runPipeline(
 }
 
 function redactLen(s: string): string {
-  return s.replace(/PRACTICE_MCP_WRITE_KEY=\S+/g, "PRACTICE_MCP_WRITE_KEY=[REDACTED]").slice(0, 200);
+  return s
+    .replace(/PRACTICE_MCP_WRITE_KEY=\S+/g, "PRACTICE_MCP_WRITE_KEY=[REDACTED]")
+    .replace(/INFISICAL_CLIENT_ID=\S+/g, "INFISICAL_CLIENT_ID=[REDACTED]")
+    .replace(
+      /INFISICAL_CLIENT_SECRET=\S+/g,
+      "INFISICAL_CLIENT_SECRET=[REDACTED]",
+    )
+    .slice(0, 200);
 }
 
 /** Pure scripted classification path for unit tests (no IO beyond provided data). */

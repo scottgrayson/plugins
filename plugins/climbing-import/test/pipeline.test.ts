@@ -97,16 +97,25 @@ describe("sessions + state + csv + practice + albums", () => {
     assert.ok(body.includes("time_et"));
   });
 
-  it("practice argv + secret redaction", () => {
+  it("practice argv + secret redaction (write key + Infisical)", () => {
     const session = sessions[0];
     const args = sessionToPracticeArgs(session, ["/tmp/x.mov"], true);
     const argv = buildPracticeArgv(args);
     assert.ok(argv.includes("--dry-run"));
     assert.ok(argv.includes("--json"));
     assert.ok(argv.includes("--name"));
-    const env = { PRACTICE_MCP_WRITE_KEY: "super-secret-value" };
-    const red = redactSecrets(`key=super-secret-value PRACTICE_MCP_WRITE_KEY=super-secret-value`, env);
+    const env = {
+      PRACTICE_MCP_WRITE_KEY: "super-secret-value",
+      INFISICAL_CLIENT_ID: "infisical-id-secret",
+      INFISICAL_CLIENT_SECRET: "infisical-secret-value",
+    };
+    const red = redactSecrets(
+      "key=super-secret-value PRACTICE_MCP_WRITE_KEY=super-secret-value INFISICAL_CLIENT_ID=infisical-id-secret INFISICAL_CLIENT_SECRET=infisical-secret-value",
+      env,
+    );
     assert.ok(!red.includes("super-secret-value"));
+    assert.ok(!red.includes("infisical-id-secret"));
+    assert.ok(!red.includes("infisical-secret-value"));
     assert.ok(red.includes("[REDACTED]"));
   });
 
@@ -117,8 +126,14 @@ describe("sessions + state + csv + practice + albums", () => {
     assert.ok(review.every((r) => r.photos_ref.startsWith("photos://")));
   });
 
-  it("Sessions album add is idempotent", async () => {
+  it("Sessions album create-if-missing then idempotent add", async () => {
     const backend = new MemoryAlbumBackend();
+    const ensured = await backend.ensureAlbum("Sessions");
+    assert.equal(ensured.created, true);
+    assert.equal(ensured.existed, false);
+    const again = await backend.ensureAlbum("Sessions");
+    assert.equal(again.created, false);
+    assert.equal(again.existed, true);
     const uuids = sessionsAlbumCandidates(classifications);
     const first = await backend.addToAlbum("Sessions", uuids);
     const second = await backend.addToAlbum("Sessions", uuids);
@@ -227,11 +242,15 @@ describe("runPipeline integration (scripted)", () => {
     });
     const first = await runPipeline(meta, config, {
       skipPractice: true,
+      completeSessionsOnDryRun: true,
       albums: new MemoryAlbumBackend(),
     });
     assert.ok(first.scripted.new_items > 0);
+    assert.ok(first.scripted.album_ensured.created || first.scripted.album_ensured.existed);
+    assert.ok(first.scripted.sessions_completed.length > 0);
     const second = await runPipeline(meta, config, {
       skipPractice: true,
+      completeSessionsOnDryRun: true,
       albums: new MemoryAlbumBackend(),
     });
     assert.equal(second.scripted.new_items, 0);

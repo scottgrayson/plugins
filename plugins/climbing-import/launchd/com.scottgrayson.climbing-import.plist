@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Template only — NOT installed by this PR.
-  Overnight LaunchAgent: run climbing-import on new Photos items.
+  Template only — NOT installed by this PR. UNTESTED overnight path.
+
+  StartCalendarInterval (03:00 local): if the Mac is asleep at 03:00, launchd
+  fires the job on wake. Do NOT use RunAtLoad loops.
 
   Install later (owner-approved Mac steps):
     bash scripts/install.sh --plist
+
+  Optional EnvironmentVariables (set by install / owner — never commit secrets):
+    CLIMBING_IMPORT_KEYCHAIN_SERVICE  (default: climbing-import)
+    CLIMBING_IMPORT_PRACTICE_BIN
+    CLIMBING_IMPORT_NODE_BIN          (e.g. ~/.nvm/versions/node/v23.11.0/bin)
 -->
 <plist version="1.0">
 <dict>
@@ -21,9 +28,9 @@
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>
-    <integer>2</integer>
+    <integer>3</integer>
     <key>Minute</key>
-    <integer>15</integer>
+    <integer>0</integer>
   </dict>
   <key>StandardOutPath</key>
   <string>__HOME__/Library/Logs/climbing-import/stdout.log</string>
@@ -31,10 +38,10 @@
   <string>__HOME__/Library/Logs/climbing-import/stderr.log</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <!-- PRACTICE_MCP_WRITE_KEY must be injected by the user's launchd environment
-         or a local secrets file outside this repo — never committed. -->
     <key>PATH</key>
     <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>CLIMBING_IMPORT_KEYCHAIN_SERVICE</key>
+    <string>climbing-import</string>
   </dict>
   <key>RunAtLoad</key>
   <false/>

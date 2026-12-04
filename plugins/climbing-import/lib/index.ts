@@ -9,6 +9,7 @@ export * from "./dewpoint.js";
 export * from "./conditions-csv.js";
 export * from "./sessions.js";
 export * from "./state.js";
+export * from "./lock.js";
 export * from "./review.js";
 export * from "./practice.js";
 export * from "./metadata.js";

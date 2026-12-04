@@ -1,9 +1,9 @@
 /**
  * Album add: auto-discovered session videos + conditions photos → 'Sessions' album.
- * Idempotent; skip ones already there.
+ * Create the album if missing, then add idempotently (skip ones already there).
  *
- * UNTESTED on CI: requires macOS Photos + osascript/osxphotos.
- * Prefer osxphotos album CLI or osascript; never export --download-missing.
+ * UNTESTED on CI for the osascript path: requires macOS Photos.
+ * Prefer osascript; never export --download-missing.
  */
 
 import { spawn } from "node:child_process";
@@ -15,7 +15,14 @@ export interface AlbumAddResult {
   detail: string;
 }
 
+export interface EnsureAlbumResult {
+  name: string;
+  created: boolean;
+  existed: boolean;
+}
+
 export interface AlbumBackend {
+  ensureAlbum(album: string): Promise<EnsureAlbumResult>;
   listAlbumUuids(album: string): Promise<Set<string>>;
   addToAlbum(album: string, uuids: string[]): Promise<AlbumAddResult[]>;
 }
@@ -24,18 +31,23 @@ export interface AlbumBackend {
 export class MemoryAlbumBackend implements AlbumBackend {
   private readonly albums = new Map<string, Set<string>>();
 
+  async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
+    if (this.albums.has(album)) {
+      return { name: album, created: false, existed: true };
+    }
+    this.albums.set(album, new Set());
+    return { name: album, created: true, existed: false };
+  }
+
   async listAlbumUuids(album: string): Promise<Set<string>> {
     return new Set(this.albums.get(album) ?? []);
   }
 
   async addToAlbum(album: string, uuids: string[]): Promise<AlbumAddResult[]> {
-    let set = this.albums.get(album);
-    if (!set) {
-      set = new Set();
-      this.albums.set(album, set);
-    }
+    await this.ensureAlbum(album);
+    const set = this.albums.get(album)!;
     return uuids.map((uuid) => {
-      if (set!.has(uuid)) {
+      if (set.has(uuid)) {
         return {
           uuid,
           added: false,
@@ -43,7 +55,7 @@ export class MemoryAlbumBackend implements AlbumBackend {
           detail: "already in album",
         };
       }
-      set!.add(uuid);
+      set.add(uuid);
       return { uuid, added: true, skipped: false, detail: "added" };
     });
   }
@@ -52,6 +64,7 @@ export class MemoryAlbumBackend implements AlbumBackend {
 /**
  * UNTESTED live Photos backend via osascript helper.
  * helpers/add-to-album.applescript is the macOS glue (not executed in CI).
+ * Creates the album when missing: tell application "Photos" to make new album …
  */
 export class OsascriptAlbumBackend implements AlbumBackend {
   constructor(
@@ -59,8 +72,27 @@ export class OsascriptAlbumBackend implements AlbumBackend {
     private readonly dryPlan = false,
   ) {}
 
+  async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
+    if (this.dryPlan) {
+      return { name: album, created: true, existed: false };
+    }
+    const out = await runCapture("osascript", [
+      this.helperPath,
+      "ensure",
+      album,
+    ]);
+    if (!out.ok) {
+      throw new Error(
+        `ensure album '${album}' failed: ${out.stderr || `exit ${out.code}`}`,
+      );
+    }
+    const created = /created/i.test(out.stdout);
+    return { name: album, created, existed: !created };
+  }
+
   async listAlbumUuids(album: string): Promise<Set<string>> {
     if (this.dryPlan) return new Set();
+    await this.ensureAlbum(album);
     const out = await runCapture("osascript", [
       this.helperPath,
       "list",
@@ -76,6 +108,7 @@ export class OsascriptAlbumBackend implements AlbumBackend {
   }
 
   async addToAlbum(album: string, uuids: string[]): Promise<AlbumAddResult[]> {
+    await this.ensureAlbum(album);
     const existing = await this.listAlbumUuids(album);
     const results: AlbumAddResult[] = [];
     for (const uuid of uuids) {
