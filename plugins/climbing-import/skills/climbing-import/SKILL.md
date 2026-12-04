@@ -33,7 +33,7 @@ CI_BIN="$CI_ROOT/bin/climbing-import"
   --fetch stub
 ```
 
-Use `--fetch photokit` on a Mac only after the helper is real. `--dry-run` skips state writes.
+Use `--fetch photokit` on a Mac after compiling `helpers/photokit-fetch` (`swiftc -O -o photokit-fetch photokit-fetch.swift`) and granting Photos access to that binary. `--dry-run` skips state writes.
 
 Inspect JSON stdout: `scripted` vs `agentic` arrays.
 
@@ -41,7 +41,7 @@ Inspect JSON stdout: `scripted` vs `agentic` arrays.
 
 For each `agentic` item with `kind: "meter_read"` (or classifications with `needs_meter_confirm`):
 
-1. Open the Photos item via `photos_ref` / uuid (download a **small** original or downsized JPEG only if required).
+1. Open the Photos item via `photos_ref` / uuid (fetch `--mode image` JPEG only if required — not full originals).
 2. Read **air °C**, **RH %**, **dew °C**, optional **rock °C** with vision.
 3. Run the scripted dew check:
 
@@ -62,7 +62,7 @@ Open `review-queue.json`. For each item **one at a time**, ask the owner what to
 
 ## Practice handoff
 
-The scripted layer wraps the installed `practice-import` CLI (`--name --date --tags --location --activity --dry-run --json`). Read `PRACTICE_MCP_WRITE_KEY` from the environment at call time only — never write it to disk, logs, or commits. Full videos never upload; delete downloaded originals after clipping.
+The scripted layer wraps the installed `practice-import` CLI (`--name --date --tags --location --activity --dry-run --json`). Read `PRACTICE_MCP_WRITE_KEY` from the environment at call time only — never write it to disk, logs, or commits. Practice gets **video720** proxies (not full originals); delete them after clipping.
 
 ## Hard rules
 

@@ -29,7 +29,7 @@ Commands:
       Magnus dew-point check for a meter triple.
 
   fetch-plan --metadata JSON --places JSON
-      List UUIDs that would need original downloads.
+      List UUIDs that would need media fetches (video720 / image / mid-frame).
 
 Options for run:
   --state PATH           Processed UUID state (default ~/.config/climbing-import/state.json)

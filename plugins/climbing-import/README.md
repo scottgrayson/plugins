@@ -12,19 +12,44 @@ Requires **Node 22+**. Wraps an installed `practice-import` CLI when present (`P
 
 | Layer | What | Where |
 | --- | --- | --- |
-| **SCRIPTED** (deterministic, unit-tested) | Place fill-in, cluster match, classification/routing, dew-point check, CSV write, session grouping, Practice argv, album idempotency, state file, review queue JSON, download *planning* | `lib/*`, `bin/climbing-import` |
+| **SCRIPTED** (deterministic, unit-tested) | Place fill-in, cluster match, classification/routing, dew-point check, CSV write, session grouping, Practice argv, album idempotency, state file, review queue JSON, PhotoKit fetch planning + mocked helper | `lib/*`, `bin/climbing-import` |
 | **AGENTIC** (vision / prose / Q&A) | Read meter digits from images, confirm conditions candidates, write session note bullets, ask the owner about review items **one at a time** | `skills/climbing-import/SKILL.md` |
-| **HUMAN (later)** | Install launchd, real places.json, PhotoKit helper on Mac, approve Practice live handoff | `scripts/install.sh` (do not run yet) |
+| **HUMAN (later)** | Install launchd, real places.json, compile PhotoKit helper + Photos grant, approve Practice live handoff | `scripts/install.sh` (do not run yet) |
 
 ---
 
 ## Performance
 
 1. **Metadata-only** classification first (`osxphotos query --json`).
-2. Download **originals only** for Practice videos, meter confirmation, or one mid-frame from a screen recording.
-3. Downscale everything else; prefer Photos UUID / deep link in the review queue over local copies.
+2. Fetch media **only** when needed:
+   - Practice clipping → **video720** (not full originals; clips are 720p anyway)
+   - Meter / review previews → **image** JPEG (`--max` long side, default 2000)
+   - Screen recordings → video720 + **ffmpeg** mid-frame JPEG, then delete the 720p proxy
+3. Prefer Photos UUID / deep link in the review queue over local copies.
 4. **New items only** via the processed-UUID state file.
 5. Never `osxphotos export --download-missing` (drives Photos UI and has hung).
+
+---
+
+## PhotoKit helper (macOS)
+
+Source: `helpers/photokit-fetch.swift` (tested on macOS 27 / Swift 6.2).
+
+Compile on a Mac:
+
+```bash
+cd plugins/climbing-import/helpers
+swiftc -O -o photokit-fetch photokit-fetch.swift
+```
+
+Point the pipeline at the binary with `CLIMBING_IMPORT_PHOTOKIT_BIN` or leave the default `helpers/photokit-fetch`.
+
+Modes: `original` | `image` | `video720`. Prints one JSON line `{uuid,mode,bytes,seconds}`. Exit codes: `2` usage, `3` Photos access not granted, `4` asset not found, `5` timeout.
+
+**Photos permission** is attributed to the responsible process:
+
+- Running from Terminal works when **Terminal** has Photos access.
+- Under **launchd**, the compiled binary needs its **own** one-time Photos grant. `scripts/install.sh --config` compiles the helper and does a **first foreground run** to trigger that prompt (before loading the LaunchAgent).
 
 ---
 
@@ -36,8 +61,9 @@ plugins/climbing-import/
   lib/                         # TypeScript (scripted pipeline)
   test/ + test/fixtures/       # unit tests + fake GPS fixtures
   examples/places.example.json # fake coordinates only
-  helpers/                     # UNTESTED macOS PhotoKit / osascript stubs
-  launchd/*.plist              # overnight template (not loaded)
+  helpers/photokit-fetch.swift # PhotoKit helper (Mac-tested)
+  helpers/add-to-album.applescript  # UNTESTED album glue
+  launchd/*.plist              # overnight template (UNTESTED / not loaded)
   scripts/install.sh           # NOT run in this PR
   skills/climbing-import/SKILL.md
 ```
@@ -81,10 +107,13 @@ npm install && npm run build
 2. `osxphotos query --json > /tmp/meta.json` (query only).
 3. `climbing-import classify --metadata /tmp/meta.json --places ~/.config/climbing-import/places.json` and spot-check categories.
 4. Agent follows SKILL.md for meter reads + review Q&A.
-5. Only after approval: `scripts/install.sh --config` then `--plist`.
+5. Only after approval: `scripts/install.sh --config` (compile helper + Photos grant prompt) then `--plist`.
 
 ---
 
-## Untested on CI
+## Untested on CI / not yet installed
 
-Anything needing a real Mac / Photos / Practice install: PhotoKit helper, osascript album add, live `practice-import`, launchd, iCloud download behavior.
+- **launchd** overnight job (plist template only)
+- **Album add** via osascript (`helpers/add-to-album.applescript`)
+- Live **`practice-import`** handoff
+- End-to-end overnight run on a Mac (helper itself was Mac-tested; wiring under launchd is not)

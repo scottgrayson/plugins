@@ -8,12 +8,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${CLIMBING_IMPORT_CONFIG:-$HOME/.config/climbing-import}"
 LAUNCH_AGENTS="${HOME}/Library/LaunchAgents"
 LABEL="com.scottgrayson.climbing-import"
+HELPER_SRC="$ROOT/helpers/photokit-fetch.swift"
+HELPER_BIN="$ROOT/helpers/photokit-fetch"
 
 usage() {
   cat <<EOF
 Usage: scripts/install.sh [--config] [--plist] [--all]
 
-  --config   Create ~/.config/climbing-import and copy example places.json if missing
+  --config   Create ~/.config/climbing-import, copy example places.json if missing,
+             compile photokit-fetch, and run a first foreground Photos grant prompt
   --plist    Render launchd plist with paths substituted and load it (macOS only)
   --all      Both
 
@@ -39,6 +42,45 @@ if [[ $do_config -eq 0 && $do_plist -eq 0 ]]; then
   exit 2
 fi
 
+compile_photokit() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "skip photokit compile (not macOS)"
+    return 0
+  fi
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "swiftc not found; install Xcode CLT before compiling photokit-fetch" >&2
+    return 1
+  fi
+  echo "compiling $HELPER_BIN"
+  swiftc -O -o "$HELPER_BIN" "$HELPER_SRC"
+  chmod +x "$HELPER_BIN"
+}
+
+# Photos permission is attributed to the responsible process. Under launchd the
+# binary needs its own one-time grant — trigger that with a foreground run now.
+grant_photos_foreground() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    return 0
+  fi
+  if [[ ! -x "$HELPER_BIN" ]]; then
+    echo "missing compiled helper at $HELPER_BIN" >&2
+    return 1
+  fi
+  local probe_out="$CONFIG_DIR/.photos-grant-probe.jpg"
+  echo "Foreground Photos grant: approve Photos access for photokit-fetch if prompted."
+  echo "(Terminal-attributed access is not enough for launchd; this binary needs its own grant.)"
+  # Intentionally may exit 3/4 — the goal is the TCC prompt on first run.
+  set +e
+  "$HELPER_BIN" --uuid "00000000-0000-0000-0000-000000000000" --out "$probe_out" --mode image
+  local rc=$?
+  set -e
+  rm -f "$probe_out"
+  case "$rc" in
+    0|3|4) echo "Photos grant probe finished (exit $rc)" ;;
+    *) echo "Photos grant probe exit $rc (continue if you already granted access)" >&2 ;;
+  esac
+}
+
 if [[ $do_config -eq 1 ]]; then
   mkdir -p "$CONFIG_DIR" "${HOME}/Library/Logs/climbing-import"
   if [[ ! -f "$CONFIG_DIR/places.json" ]]; then
@@ -49,11 +91,17 @@ if [[ $do_config -eq 1 ]]; then
   fi
   chmod +x "$ROOT/bin/climbing-import" "$ROOT/scripts/run-overnight.sh" || true
   (cd "$ROOT" && npm install --no-fund --no-audit && npm run build)
+  compile_photokit
+  grant_photos_foreground
 fi
 
 if [[ $do_plist -eq 1 ]]; then
   if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "plist install requires macOS" >&2
+    exit 1
+  fi
+  if [[ ! -x "$HELPER_BIN" ]]; then
+    echo "compile the PhotoKit helper before loading launchd (scripts/install.sh --config)" >&2
     exit 1
   fi
   mkdir -p "$LAUNCH_AGENTS"
@@ -64,6 +112,6 @@ if [[ $do_plist -eq 1 ]]; then
     "$ROOT/launchd/${LABEL}.plist" >"$rendered"
   launchctl unload "$rendered" 2>/dev/null || true
   launchctl load "$rendered"
-  echo "loaded $rendered (runs ~02:15 local)"
+  echo "loaded $rendered (runs ~02:15 local) — UNTESTED overnight path"
   echo "NOTE: set PRACTICE_MCP_WRITE_KEY in the LaunchAgent environment yourself; never commit it."
 fi

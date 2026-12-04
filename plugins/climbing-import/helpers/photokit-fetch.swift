@@ -1,52 +1,63 @@
-#!/usr/bin/env swift
-/**
- * UNTESTED PhotoKit-style helper (macOS only).
- *
- * Intended use: download ONE original resource by Photos UUID for Practice clipping
- * or meter/mid-frame reads. Do NOT use `osxphotos export --download-missing`.
- *
- * Compile (on a Mac):
- *   swiftc -O -o photokit-fetch photokit-fetch.swift
- * Or run:
- *   swift helpers/photokit-fetch.swift --uuid UUID --out /tmp/x.original --purpose practice
- *
- * This stub prints the planned action and exits 0 so dry wiring works; a real
- * PhotoKit implementation (PHAsset fetch + requestContentEditingInput) must be
- * filled in on the owner's Mac before production use.
- */
-
+// photokit-fetch: fetch one Photos asset by UUID via PhotoKit (downloads from iCloud if needed).
+// Modes: original (asset's original file), image (JPEG, long side --max px), video720 (H.264 720p proxy).
+// Tested on macOS 27 / Swift 6.2 (iCloud video + HEIC). A DispatchSemaphore on the main thread
+// deadlocks; the run-loop Waiter below is required.
 import Foundation
+import Photos
+import AppKit
+import AVFoundation
 
-var uuid: String?
-var outPath: String?
-var purpose: String = "practice"
+func die(_ m: String, _ code: Int32 = 1) -> Never { fputs("error: \(m)\n", stderr); exit(code) }
+var uuid = "", out = "", mode = "original", maxPx = 2000
+var a = Array(CommandLine.arguments.dropFirst()); var i = 0
+while i < a.count { let k = a[i]; let v = i + 1 < a.count ? a[i+1] : ""
+  switch k { case "--uuid": uuid = v; case "--out": out = v; case "--mode": mode = v; case "--max": maxPx = Int(v) ?? 2000
+  default: die("unknown arg \(k)", 2) }; i += 2 }
+if uuid.isEmpty || out.isEmpty { die("usage: photokit-fetch --uuid UUID --out PATH [--mode original|image|video720] [--max 2000]", 2) }
 
-var args = CommandLine.arguments.dropFirst()
-while let arg = args.first {
-  args = args.dropFirst()
-  switch arg {
-  case "--uuid":
-    uuid = args.first
-    args = args.dropFirst()
-  case "--out":
-    outPath = args.first
-    args = args.dropFirst()
-  case "--purpose":
-    purpose = args.first ?? purpose
-    args = args.dropFirst()
-  default:
-    fputs("unknown arg \(arg)\n", stderr)
-    exit(2)
+final class Waiter { var done = false
+  func signal() { done = true }
+  func wait(timeout: Double = 900) { let end = Date().addingTimeInterval(timeout)
+    while !done && Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1)) }
+    if !done { die("timed out", 5) }; done = false } }
+let sem = Waiter()
+var status = PHAuthorizationStatus.notDetermined
+PHPhotoLibrary.requestAuthorization(for: .readWrite) { s in status = s; sem.signal() }
+sem.wait()
+guard status == .authorized || status == .limited else { die("Photos access not granted (status \(status.rawValue))", 3) }
+
+let ids = [uuid.contains("/") ? uuid : "\(uuid)/L0/001"]
+guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).firstObject else { die("asset not found: \(uuid)", 4) }
+let outURL = URL(fileURLWithPath: out)
+try? FileManager.default.removeItem(at: outURL)
+let t0 = Date()
+var failure: String? = nil
+
+switch mode {
+case "original":
+  let res = PHAssetResource.assetResources(for: asset)
+  guard let r = res.first(where: { $0.type == .video || $0.type == .photo }) ?? res.first else { die("no resource") }
+  let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = true
+  PHAssetResourceManager.default().writeData(for: r, toFile: outURL, options: o) { e in failure = e?.localizedDescription; sem.signal() }
+  sem.wait()
+case "image":
+  let o = PHImageRequestOptions(); o.isNetworkAccessAllowed = true; o.deliveryMode = .highQualityFormat; o.resizeMode = .fast; o.isSynchronous = true
+  PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: maxPx, height: maxPx), contentMode: .aspectFit, options: o) { img, info in
+    guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+          let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else { failure = "no image \(String(describing: info?[PHImageErrorKey]))"; return }
+    do { try jpg.write(to: outURL) } catch { failure = error.localizedDescription }
   }
+case "video720":
+  guard asset.mediaType == .video else { die("not a video") }
+  let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = true; o.deliveryMode = .mediumQualityFormat
+  PHImageManager.default().requestExportSession(forVideo: asset, options: o, exportPreset: AVAssetExportPreset1280x720) { s, info in
+    guard let s else { failure = "no export session \(String(describing: info?[PHImageErrorKey]))"; sem.signal(); return }
+    s.outputURL = outURL; s.outputFileType = .mp4; s.shouldOptimizeForNetworkUse = true
+    s.exportAsynchronously { if s.status != .completed { failure = s.error?.localizedDescription ?? "export status \(s.status.rawValue)" }; sem.signal() }
+  }
+  sem.wait()
+default: die("bad mode \(mode)", 2)
 }
-
-guard let uuid, let outPath else {
-  fputs("usage: photokit-fetch --uuid UUID --out PATH [--purpose practice|meter_read|mid_frame]\n", stderr)
-  exit(2)
-}
-
-// UNTESTED: replace with PhotoKit fetch of original resource for `uuid`.
-fputs("UNTESTED photokit stub: uuid=\(uuid) purpose=\(purpose) out=\(outPath)\n", stderr)
-// Create an empty placeholder so callers can exercise deleteOriginal.
-FileManager.default.createFile(atPath: outPath, contents: Data(), attributes: nil)
-exit(0)
+if let failure { die(failure) }
+let size = (try? FileManager.default.attributesOfItem(atPath: out)[.size] as? Int) ?? 0
+print("{\"uuid\":\"\(uuid)\",\"mode\":\"\(mode)\",\"bytes\":\(size),\"seconds\":\(String(format: "%.1f", Date().timeIntervalSince(t0)))}")

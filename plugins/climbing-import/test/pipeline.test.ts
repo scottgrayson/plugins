@@ -158,21 +158,24 @@ describe("fetch backends", () => {
     assert.equal(r.stub, true);
   });
 
-  it("photokit dryPlan + helper argv (UNTESTED live)", async () => {
+  it("photokit dryPlan plans image path for meter_read", async () => {
     const backend = new PhotoKitFetchBackend({
       dryPlan: true,
       downloadDir: "/tmp/climbing-import-test",
-      helperBin: "/tmp/helpers/photokit-fetch.swift",
+      helperBin: "/tmp/helpers/photokit-fetch",
     });
     const r = await backend.fetchOriginal({ uuid: "u1", purpose: "meter_read" });
-    assert.equal(r.path, "/tmp/climbing-import-test/u1.original");
-    const planned = buildHelperArgv(
-      { uuid: "u1", purpose: "meter_read" },
-      "/tmp/d",
-      "/tmp/helpers/photokit-fetch.swift",
-    );
-    assert.equal(planned.bin, "swift");
-    assert.ok(planned.argv.includes("--uuid"));
+    assert.equal(r.path, "/tmp/climbing-import-test/u1.jpg");
+    assert.equal(r.mode, "image");
+    const planned = buildHelperArgv({
+      uuid: "u1",
+      outPath: "/tmp/d/u1.jpg",
+      mode: "image",
+      helperBin: "/tmp/helpers/photokit-fetch",
+    });
+    assert.equal(planned.bin, "/tmp/helpers/photokit-fetch");
+    assert.ok(planned.argv.includes("--mode"));
+    assert.ok(planned.argv.includes("image"));
   });
 });
 

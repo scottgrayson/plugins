@@ -412,7 +412,7 @@ export function classifyItems(
   });
 }
 
-/** Items that need an original download (Practice handoff or frame/meter read). */
+/** Items that need a media fetch (video720 / JPEG / mid-frame) — not full originals for Practice. */
 export function needsOriginalDownload(c: Classification): boolean {
   if (c.category === "session_video" && c.destinations.includes("coach")) {
     return true;

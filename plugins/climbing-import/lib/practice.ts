@@ -1,7 +1,7 @@
 /**
  * SCRIPTED: Wrap the installed `practice-import` CLI.
  * PRACTICE_MCP_WRITE_KEY is read from the environment at call time — never written or logged.
- * Full videos never upload; callers must delete downloaded originals after clipping.
+ * Full originals never upload; callers pass 720p proxies and delete them after clipping.
  */
 
 import { spawn } from "node:child_process";
@@ -15,7 +15,7 @@ export interface PracticeImportArgs {
   activity: string;
   dryRun?: boolean;
   json?: boolean;
-  /** Paths to local video files for this session (downloaded originals). */
+  /** Paths to local video720 proxies for this session (not full originals). */
   videoPaths?: string[];
   env?: NodeJS.ProcessEnv;
   /** Override binary name/path (default: practice-import on PATH). */
