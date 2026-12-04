@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fillMissingPlaces } from "../src/place-fill.js";
-import type { PhotoItem } from "../src/types.js";
+import { fillMissingPlaces } from "../lib/place-fill.js";
+import type { PhotoItem } from "../lib/types.js";
 
 function item(partial: Partial<PhotoItem> & Pick<PhotoItem, "uuid" | "filename" | "date">): PhotoItem {
   return {

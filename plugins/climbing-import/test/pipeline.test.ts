@@ -4,34 +4,34 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { groupSessions } from "../src/sessions.js";
-import { classifyItems } from "../src/classify.js";
-import { matchAllClusters, loadPlaces, resolveEnvironment } from "../src/clusters.js";
-import { applyPlaceFills, fillMissingPlaces } from "../src/place-fill.js";
-import { loadMetadataJson } from "../src/metadata.js";
+import { groupSessions } from "../lib/sessions.js";
+import { classifyItems } from "../lib/classify.js";
+import { matchAllClusters, loadPlaces, resolveEnvironment } from "../lib/clusters.js";
+import { applyPlaceFills, fillMissingPlaces } from "../lib/place-fill.js";
+import { loadMetadataJson } from "../lib/metadata.js";
 import {
   appendConditionsCsv,
   buildConditionsRow,
   CONDITIONS_HEADER,
-} from "../src/conditions-csv.js";
+} from "../lib/conditions-csv.js";
 import {
   filterNewUuids,
   loadState,
   markProcessed,
   saveState,
-} from "../src/state.js";
+} from "../lib/state.js";
 import {
   buildPracticeArgv,
   redactSecrets,
   sessionToPracticeArgs,
-} from "../src/practice.js";
-import { buildReviewQueue, photosDeepLink } from "../src/review.js";
-import { MemoryAlbumBackend, sessionsAlbumCandidates } from "../src/albums.js";
-import { resolveConfig, runPipeline } from "../src/pipeline.js";
-import { StubFetchBackend } from "../src/fetch/stub.js";
-import { buildHelperArgv, PhotoKitFetchBackend } from "../src/fetch/photokit.js";
-import { checkConditionsReading, dewPointC, round1 } from "../src/dewpoint.js";
-import type { PhotoItem } from "../src/types.js";
+} from "../lib/practice.js";
+import { buildReviewQueue, photosDeepLink } from "../lib/review.js";
+import { MemoryAlbumBackend, sessionsAlbumCandidates } from "../lib/albums.js";
+import { resolveConfig, runPipeline } from "../lib/pipeline.js";
+import { StubFetchBackend } from "../lib/fetch/stub.js";
+import { buildHelperArgv, PhotoKitFetchBackend } from "../lib/fetch/photokit.js";
+import { checkConditionsReading, dewPointC, round1 } from "../lib/dewpoint.js";
+import type { PhotoItem } from "../lib/types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = HERE.includes("/dist/test")

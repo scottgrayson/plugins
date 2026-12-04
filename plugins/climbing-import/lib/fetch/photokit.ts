@@ -23,7 +23,7 @@ import type { FetchRequest, FetchResult, MediaFetchBackend } from "./types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 function resolvePluginRoot(): string {
-  // src/fetch → ../.. ; dist/src/fetch → ../../..
+  // lib/fetch → ../.. ; dist/lib/fetch → ../../..
   for (const rel of ["../..", "../../.."] as const) {
     const cand = join(HERE, rel);
     if (existsSync(join(cand, "package.json"))) return cand;

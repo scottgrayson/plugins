@@ -12,7 +12,7 @@ Requires **Node 22+**. Wraps an installed `practice-import` CLI when present (`P
 
 | Layer | What | Where |
 | --- | --- | --- |
-| **SCRIPTED** (deterministic, unit-tested) | Place fill-in, cluster match, classification/routing, dew-point check, CSV write, session grouping, Practice argv, album idempotency, state file, review queue JSON, download *planning* | `src/*`, `bin/climbing-import` |
+| **SCRIPTED** (deterministic, unit-tested) | Place fill-in, cluster match, classification/routing, dew-point check, CSV write, session grouping, Practice argv, album idempotency, state file, review queue JSON, download *planning* | `lib/*`, `bin/climbing-import` |
 | **AGENTIC** (vision / prose / Q&A) | Read meter digits from images, confirm conditions candidates, write session note bullets, ask the owner about review items **one at a time** | `skills/climbing-import/SKILL.md` |
 | **HUMAN (later)** | Install launchd, real places.json, PhotoKit helper on Mac, approve Practice live handoff | `scripts/install.sh` (do not run yet) |
 
@@ -33,7 +33,7 @@ Requires **Node 22+**. Wraps an installed `practice-import` CLI when present (`P
 ```
 plugins/climbing-import/
   bin/climbing-import          # CLI
-  src/                         # TypeScript (scripted pipeline)
+  lib/                         # TypeScript (scripted pipeline)
   test/ + test/fixtures/       # unit tests + fake GPS fixtures
   examples/places.example.json # fake coordinates only
   helpers/                     # UNTESTED macOS PhotoKit / osascript stubs
@@ -58,7 +58,7 @@ Each item gets a **category** (`session_video`, `conditions_photo`, `guide_photo
 - Screen recordings ⇒ review + one mid-frame.
 - **Rigs** album excluded from session import.
 
-Place fill-in and dew-point rules are documented in code (`src/place-fill.ts`, `src/dewpoint.ts`).
+Place fill-in and dew-point rules are documented in code (`lib/place-fill.ts`, `lib/dewpoint.ts`).
 
 ---
 

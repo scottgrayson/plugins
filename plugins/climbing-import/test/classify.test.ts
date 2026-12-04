@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { classifyItems, needsOriginalDownload } from "../src/classify.js";
-import { matchAllClusters, loadPlaces } from "../src/clusters.js";
-import { applyPlaceFills, fillMissingPlaces } from "../src/place-fill.js";
-import { normalizePhotoRecord } from "../src/metadata.js";
-import type { PhotoItem } from "../src/types.js";
+import { classifyItems, needsOriginalDownload } from "../lib/classify.js";
+import { matchAllClusters, loadPlaces } from "../lib/clusters.js";
+import { applyPlaceFills, fillMissingPlaces } from "../lib/place-fill.js";
+import { normalizePhotoRecord } from "../lib/metadata.js";
+import type { PhotoItem } from "../lib/types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Works from both test/ (source) and dist/test/ (compiled). */

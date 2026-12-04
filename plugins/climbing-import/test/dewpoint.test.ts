@@ -4,7 +4,7 @@ import {
   checkConditionsReading,
   dewPointC,
   round1,
-} from "../src/dewpoint.js";
+} from "../lib/dewpoint.js";
 
 describe("dewPointC Magnus", () => {
   it("20.6C / 36% ≈ 4.9 within 0.3", () => {
