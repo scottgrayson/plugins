@@ -77,9 +77,9 @@ compile_helpers() {
 }
 
 # Photos permission is attributed to the responsible process.
-# Terminal runs work when Terminal has Photos access (helper Mac-tested).
-# Under launchd, Photos access via a responsible app remains UNTESTED; this
-# foreground probe still attempts a binary-level TCC prompt (may exit 4 for
+# Terminal + temporary LaunchAgent while logged in: photokit-fetch exit 0 (tested).
+# Overnight sleep/lock at 03:00 StartCalendarInterval remains unproven.
+# This foreground probe still attempts a binary-level TCC prompt (may exit 4 for
 # the all-zero UUID after the prompt — that is expected).
 grant_photos_foreground() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -91,7 +91,7 @@ grant_photos_foreground() {
   fi
   local probe_out="$CONFIG_DIR/.photos-grant-probe.jpg"
   echo "Foreground Photos grant: approve Photos access for photokit-fetch if prompted."
-  echo "Note: launchd Photos access via a responsible app is UNTESTED; see README."
+  echo "Note: LaunchAgent Photos access while logged in was tested OK; sleep/lock at 03:00 still unproven — see README."
   set +e
   "$HELPER_BIN" --uuid "00000000-0000-0000-0000-000000000000" --out "$probe_out" --mode image --max 1000
   local rc=$?

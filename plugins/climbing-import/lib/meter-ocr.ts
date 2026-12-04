@@ -2,7 +2,10 @@
  * SCRIPTED free pre-filter before agentic meter digit reads.
  * Default tool: helpers/ocr-vision (Vision VNRecognizeTextRequest).
  * A candidate is a meter only when OCR finds "%" or a degree/temperature mark.
- * If no OCR tool is available, candidates are NOT meters (→ review).
+ *
+ * pending=true means OCR could not run (no tool, no image, tool error) — keep
+ * as "would-check" / pending OCR. Do NOT demote to guide_photo.
+ * pending=false && pass=false means OCR ran and found no meter marks.
  */
 
 import { existsSync } from "node:fs";
@@ -13,7 +16,10 @@ import { fileURLToPath } from "node:url";
 export interface MeterOcrResult {
   uuid: string;
   pass: boolean;
+  /** False when OCR tool missing. */
   available: boolean;
+  /** True when OCR did not run — treat as pending OCR / would-check. */
+  pending: boolean;
   text_sample: string;
   detail: string;
 }
@@ -102,9 +108,10 @@ export class OcrUnavailableError extends Error {
 }
 
 /**
- * Run OCR pre-filter. pass=true only when OCR text has % or degree marks.
- * available=false when no OCR tool / no image — caller should send to review,
- * not treat as a confirmed meter.
+ * Run OCR pre-filter.
+ * - pass: text has % or degree marks
+ * - pending: OCR did not run (no image / no tool / error) → would-check
+ * - !pass && !pending: OCR ran, not a meter
  */
 export async function prefilterMeterCandidate(
   uuid: string,
@@ -112,25 +119,26 @@ export async function prefilterMeterCandidate(
   extract?: OcrTextExtractor,
 ): Promise<MeterOcrResult> {
   const useDefault = !extract;
-  if (!imagePath && useDefault) {
+  if (!imagePath) {
+    // Missing image (plain dry-run without fetch) → pending OCR, not "not a meter".
     return {
       uuid,
       pass: false,
-      available: ocrToolAvailable(),
+      available: useDefault ? ocrToolAvailable() : true,
+      pending: true,
       text_sample: "",
-      detail: ocrToolAvailable()
-        ? "no image for OCR pre-filter"
-        : "OCR unavailable — pending review",
+      detail: "pending OCR — no image (would-check)",
     };
   }
 
   try {
-    const text = await (extract ?? defaultMacOcrExtractor)(imagePath ?? "");
+    const text = await (extract ?? defaultMacOcrExtractor)(imagePath);
     const pass = looksLikeMeterText(text);
     return {
       uuid,
       pass,
       available: true,
+      pending: false,
       text_sample: text.slice(0, 120),
       detail: pass
         ? "OCR suggests meter"
@@ -144,10 +152,11 @@ export async function prefilterMeterCandidate(
       uuid,
       pass: false,
       available: !unavailable,
+      pending: true,
       text_sample: "",
       detail: unavailable
-        ? "OCR unavailable — pending review"
-        : `OCR failed: ${err instanceof Error ? err.message : String(err)}`,
+        ? "pending OCR — tool unavailable (would-check)"
+        : `pending OCR — ${err instanceof Error ? err.message : String(err)} (would-check)`,
     };
   }
 }

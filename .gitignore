@@ -12,5 +12,6 @@ node_modules/
 **/node_modules/
 dist/
 **/dist/
-# Compiled PhotoKit helper (source is helpers/photokit-fetch.swift)
+# Compiled climbing-import helpers (sources are *.swift)
 plugins/climbing-import/helpers/photokit-fetch
+plugins/climbing-import/helpers/ocr-vision

@@ -47,7 +47,7 @@ CI_BIN="$CI_ROOT/bin/climbing-import"
   --fetch stub
 ```
 
-Use `--fetch photokit` on a Mac after compiling `helpers/photokit-fetch` and `helpers/ocr-vision`. Guide always uses **`image --max`** previews (never originals). Practice uses **video720**. `--dry-run`: no state/album/manifest writes and no last-success advance; Practice still plans video paths; Guide reports `pending_ocr` / `would_send`.
+Use `--fetch photokit` on a Mac after compiling `helpers/photokit-fetch` and `helpers/ocr-vision`. Guide always uses **`image --max`** previews (never originals). Practice uses **video720**. `--dry-run`: no state/album/manifest writes and no last-success advance; review queues go to `/tmp` or `--out` (not `~/.config`); Practice reports videos only and plans video paths; Guide reports `pending_ocr` / `would_send` (OCR failure/missing image stays pending, not demoted to guide).
 
 Inspect JSON stdout: `job`, `scripted`, `agentic`.
 

@@ -70,7 +70,9 @@ Options:
   --conditions-csv PATH  Optional CSV (off unless --write-conditions-csv)
   --write-conditions-csv Append dew-checked rows (default: off; Coach reads Guide)
   --dry-run              No state/album/manifest writes; Practice plans video paths;
-                         Guide reports pending OCR / would-send (no manifest)
+                         Guide reports pending OCR / would-send (no manifest);
+                         review queues go to /tmp or --out (never ~/.config)
+  --out DIR              Dry-run inspection dir (review-*.json under DIR)
   --live-practice        Real practice-import when not --dry-run (Infisical env)
   --fetch stub|photokit  Fetch backend (default stub)
   --albums memory|osascript  Album backend (ignored under --dry-run; no writes)
@@ -250,6 +252,8 @@ async function main(): Promise<void> {
       argValue(argv, "--query-cursor") ??
       join(defaults.root, `query-cursor-${job}.txt`);
 
+    const outDir = argValue(argv, "--out");
+
     if (job === "guide") {
       const result = await runGuidePipeline(metadata, config, {
         fetch,
@@ -260,7 +264,13 @@ async function main(): Promise<void> {
         skipGuideHandoff: config.dry_run,
         queryCursorPath: queryCursor,
         albums: config.dry_run ? new DryRunAlbumBackend() : undefined,
+        outDir,
       });
+      if (config.dry_run && result.scripted.review.length) {
+        console.error(
+          `dry-run review (${result.scripted.review.length}) → ${result.scripted.review_path ?? "(printed only)"}`,
+        );
+      }
       console.log(JSON.stringify(result, null, 2));
       return;
     }
@@ -286,7 +296,13 @@ async function main(): Promise<void> {
       skipStateWrite: config.dry_run,
       skipPractice: false,
       queryCursorPath: queryCursor,
+      outDir,
     });
+    if (config.dry_run && result.scripted.review.length) {
+      console.error(
+        `dry-run review (${result.scripted.review.length}) → ${result.scripted.review_path ?? "(printed only)"}`,
+      );
+    }
     console.log(JSON.stringify(result, null, 2));
     return;
   }

@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Guide job template — NOT installed by this PR. UNTESTED overnight path.
+  Guide job template — install with scripts/install.sh --guide.
 
   StartCalendarInterval (03:15 local): staggered after Practice. Fires on wake.
 
-  Install later (owner-approved Mac steps):
-    bash scripts/install.sh --config
-    bash scripts/install.sh --guide
+  Photos: temporary LaunchAgent while logged in read Photos fine (photokit-fetch
+  exit 0). Sleep/lock overnight at 03:00/03:15 is still unproven.
 
   Guide previews use PhotoKit image --max (never originals). Manifest sink only
   until a real Guide upload adapter is wired.

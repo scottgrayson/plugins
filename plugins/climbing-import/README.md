@@ -7,9 +7,9 @@ Overnight import of climbing media from an Apple Photos (iCloud) library — **t
 | **Practice** | `climbing-import practice` | Indoor + outdoor **session videos** → clips → Practice via `practice-import`; Sessions album add | `state-practice.json`, `run-practice.lock`, plist **03:00** |
 | **Guide** | `climbing-import guide` | **Boulder / guide photos** + **thermometer/conditions** (timing + outdoor place, Vision OCR pre-filter) → Guide sink | `state-guide.json`, `run-guide.lock`, plist **03:15** |
 
-Coach reads conditions from Guide, so the brain **CSV writer is off by default**. The Guide sink is a **manifest writer** (JSONL) until a real Guide upload adapter lands. Meter pre-filter: `helpers/ocr-vision` (Vision); a candidate is a meter only if OCR finds `%` or a degree/temperature mark — otherwise outdoor stills become boulder/guide candidates (or review if OCR is unavailable).
+Coach reads conditions from Guide, so the brain **CSV writer is off by default**. The Guide sink is a **manifest writer** (JSONL) until a real Guide upload adapter lands. Meter pre-filter: `helpers/ocr-vision` (Vision); OCR failure / missing image counts as **pending OCR** (would-check), not “not a meter”. OCR that runs and finds no `%`/degree marks demotes outdoor stills to boulder/guide (unless Photos labels are clearly non-boulder: vehicle/car/engine, food, document/text, screenshot, indoor appliance).
 
-**Code + unit tests** for this PR. Owner-approved Mac install is `scripts/install.sh --config` then `--practice` / `--guide` (or `--all`). A Mac dry-run was used to harden behavior; launchd overnight remains UNTESTED until the owner installs.
+**Code + unit tests** for this PR. Owner-approved Mac install is `scripts/install.sh --config` then `--practice` / `--guide` (or `--all`). Mac dry-runs hardened behavior. A temporary LaunchAgent read Photos fine while logged in (`photokit-fetch` exit 0, no prompt). **Sleep/lock overnight at 03:00 remains unproven.**
 
 Requires **Node 22+**.
 
@@ -22,7 +22,9 @@ Requires **Node 22+**.
 - **No** Sessions album create/add (even with `--albums osascript`)
 - **No** Guide manifest write — reports `pending_ocr` / `would_send`
 - **No** state write; **no** `last-success` advance
-- Practice still **plans video720 paths** and passes them to `practice-import --dry-run` (never calls it with zero videos)
+- **No** review-queue writes under `~/.config/climbing-import/` — print + write under `/tmp` or `--out` only
+- Practice classifies/reports **videos only** (no guide/meter stills); still **plans video720 paths** for `practice-import --dry-run`
+- Empty `/tmp/climbing-import-downloads` is removed at end of run
 - Failed / incomplete sessions stay pending so the next live query retries them
 
 `last-success` / `--added-after` advances only when the CLI writes a query cursor on a **live** run (fully complete → now; pending work → oldest pending item date).
@@ -61,5 +63,6 @@ swiftc -O -o helpers/photokit-fetch helpers/photokit-fetch.swift
 swiftc -O -o helpers/ocr-vision helpers/ocr-vision.swift
 ```
 
-Practice → **video720**; Guide → **`image --max`**. Never originals.  
-**launchd Photos access via a responsible app remains UNTESTED.**
+Practice → **video720**; Guide → **`image --max`**. Never originals. Compiled helpers are gitignored.
+
+**Photos access:** Terminal + a temporary LaunchAgent while logged in both worked (`photokit-fetch` exit 0). Overnight sleep/lock at 03:00 is still unproven — install when ready and watch the first calendar fire.

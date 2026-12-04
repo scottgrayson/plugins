@@ -9,10 +9,15 @@
  * write. Practice still plans video paths for handoff inspection.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyItems, needsGuideFetch, needsPracticeFetch } from "./classify.js";
+import {
+  classifyItems,
+  isVideo,
+  needsGuideFetch,
+  needsPracticeFetch,
+} from "./classify.js";
 import { appendConditionsCsv, buildConditionsRow } from "./conditions-csv.js";
 import { checkConditionsReading } from "./dewpoint.js";
 import { dedupePipeline } from "./dedupe.js";
@@ -106,6 +111,8 @@ export interface PracticePipelineResult {
     }[];
     downloads_planned: string[];
     query_cursor: QueryCursorResult;
+    /** Where the review queue was written (null if skipped). */
+    review_path: string | null;
   };
   agentic: AgenticWorkItem[];
 }
@@ -136,9 +143,12 @@ export interface GuidePipelineResult {
       uuid: string;
       pass: boolean;
       available: boolean;
+      pending: boolean;
       detail: string;
     }[];
     query_cursor: QueryCursorResult;
+    /** Where the review queue was written (null if skipped). */
+    review_path: string | null;
   };
   agentic: AgenticWorkItem[];
 }
@@ -159,6 +169,8 @@ export interface PipelineOverrides {
   /** Write query cursor for overnight --added-after (live runs only). */
   queryCursorPath?: string;
   downloadDir?: string;
+  /** Dry-run review queue / inspection output directory (--out). */
+  outDir?: string;
 }
 
 export function resolveConfig(
@@ -239,6 +251,59 @@ function writeQueryCursor(
   writeFileSync(path, `${cursor.iso}\n`);
 }
 
+/** Dry-run must not write review queues under ~/.config — /tmp or --out only. */
+export function resolveReviewWritePath(
+  configured: string,
+  dry: boolean,
+  job: ImportJob,
+  outDir?: string,
+): string | null {
+  if (!dry) return configured;
+  if (outDir) return join(outDir, `review-${job}.json`);
+  // Explicit /tmp paths (or TMPDIR) are allowed for dry-run inspection.
+  const tmp = process.env.TMPDIR || "/tmp";
+  if (
+    configured.startsWith("/tmp/") ||
+    configured.startsWith(`${tmp.replace(/\/$/, "")}/`)
+  ) {
+    return configured;
+  }
+  return join("/tmp", `climbing-import-review-${job}.json`);
+}
+
+export function maybeWriteReviewQueue(
+  path: string | null,
+  items: ReviewItem[],
+): string | null {
+  if (!path) return null;
+  writeReviewQueue(path, items);
+  return path;
+}
+
+/** Remove the download dir when empty (no leftover planned-path shells). */
+export function cleanupEmptyDownloadDir(downloadDir: string): void {
+  try {
+    const left = readdirSync(downloadDir);
+    if (left.length === 0) rmdirSync(downloadDir);
+  } catch {
+    // missing or not empty
+  }
+}
+
+/** Practice reports videos only — drop guide/meter still classifications. */
+export function filterPracticeClassifications(
+  items: PhotoItem[],
+  classifications: Classification[],
+): Classification[] {
+  const byUuid = new Map(items.map((i) => [i.uuid, i]));
+  return classifications.filter((c) => {
+    const item = byUuid.get(c.uuid);
+    if (!item) return false;
+    if (c.needs_mid_frame) return true;
+    return isVideo(item);
+  });
+}
+
 /**
  * Practice job: indoor/outdoor session videos → clips → practice-import.
  * Sessions album ensure+add stays here (session videos only). Own state/lock.
@@ -258,7 +323,15 @@ export async function runPracticePipeline(
 
   const scan = prepareJobScan(metadataPath, cfg);
   let state = scan.state;
-  const { classifications, filledNew, matches, place_fills, deduped } = scan;
+  const { filledNew, matches, place_fills, deduped } = scan;
+  // Practice output is videos only — no guide/meter stills in classify report.
+  const classifications = filterPracticeClassifications(
+    filledNew,
+    scan.classifications,
+  );
+  const videoItems = filledNew.filter((i) =>
+    classifications.some((c) => c.uuid === i.uuid),
+  );
 
   const downloadDir =
     overrides.downloadDir ??
@@ -280,7 +353,7 @@ export async function runPracticePipeline(
     }
   }
 
-  const sessions = groupSessions(filledNew, classifications, matches, {
+  const sessions = groupSessions(videoItems, classifications, matches, {
     offPlaceWindowMin: cfg.session_window_min,
   });
 
@@ -295,7 +368,7 @@ export async function runPracticePipeline(
     });
   }
 
-  const review = filterReviewForJob(filledNew, classifications, "practice");
+  const review = filterReviewForJob(videoItems, classifications, "practice");
   for (const r of review) {
     agentic.push({
       kind: "review_ask",
@@ -303,8 +376,13 @@ export async function runPracticePipeline(
       detail: `AGENTIC: ask the owner about review item one at a time — ${r.reason}`,
     });
   }
-  // Review queue is safe to write on dry-run (inspection); albums are not.
-  writeReviewQueue(cfg.review_queue_path, review);
+  const reviewPath = resolveReviewWritePath(
+    cfg.review_queue_path,
+    dry,
+    "practice",
+    overrides.outDir,
+  );
+  maybeWriteReviewQueue(reviewPath, review);
 
   // Session videos only (meters confirmed in Guide job).
   const albumUuids = sessionsAlbumCandidates(classifications, []);
@@ -433,6 +511,8 @@ export async function runPracticePipeline(
     await fetchBackend.deleteOriginal(path);
   }
 
+  cleanupEmptyDownloadDir(downloadDir);
+
   return {
     job: "practice",
     scripted: {
@@ -450,6 +530,7 @@ export async function runPracticePipeline(
       practice_results,
       downloads_planned,
       query_cursor,
+      review_path: reviewPath,
     },
     agentic,
   };
@@ -512,35 +593,37 @@ export async function runGuidePipeline(
       uuid: ocr.uuid,
       pass: ocr.pass,
       available: ocr.available,
+      pending: ocr.pending,
       detail: ocr.detail,
     });
     if (ocr.pass) {
       ocrPass.add(c.uuid);
       continue;
     }
+    // OCR failure / missing image / no tool → pending OCR (would-check).
+    // Keep conditions_photo; do NOT demote to guide_photo or "not a meter".
+    if (ocr.pending) {
+      c.needs_meter_ocr = true;
+      c.needs_meter_confirm = false;
+      c.reasons.push(ocr.detail);
+      pendingOcr.push(c.uuid);
+      continue;
+    }
     c.needs_meter_confirm = false;
     c.needs_meter_ocr = false;
-    if (!ocr.available) {
-      // No OCR tool → review, not meter.
+    // OCR ran but no %/degree → outdoor still becomes boulder/guide candidate.
+    const item = filledNew.find((i) => i.uuid === c.uuid);
+    const match = matches.find((m) => m.uuid === c.uuid);
+    if (item && match?.cluster?.kind === "outdoor") {
+      c.category = "guide_photo";
+      c.destinations = ["guide"];
+      c.reasons.push(
+        "OCR lacks meter marks — outdoor still → boulder/guide",
+      );
+    } else {
       c.category = "review";
       c.destinations = [];
-      c.reasons.push("OCR unavailable — pending review (not a meter)");
-      pendingOcr.push(c.uuid);
-    } else {
-      // OCR ran but no %/degree → outdoor still becomes boulder/guide candidate.
-      const item = filledNew.find((i) => i.uuid === c.uuid);
-      const match = matches.find((m) => m.uuid === c.uuid);
-      if (item && match?.cluster?.kind === "outdoor") {
-        c.category = "guide_photo";
-        c.destinations = ["guide"];
-        c.reasons.push(
-          "OCR lacks meter marks — outdoor still → boulder/guide",
-        );
-      } else {
-        c.category = "review";
-        c.destinations = [];
-        c.reasons.push("OCR lacks meter marks — not a meter");
-      }
+      c.reasons.push("OCR lacks meter marks — not a meter");
     }
     const p = fetchedPaths.get(c.uuid);
     if (p && c.category !== "guide_photo") {
@@ -669,7 +752,13 @@ export async function runGuidePipeline(
       detail: `AGENTIC: ask the owner about Guide review item one at a time — ${r.reason}`,
     });
   }
-  writeReviewQueue(cfg.review_queue_path, review);
+  const reviewPath = resolveReviewWritePath(
+    cfg.review_queue_path,
+    dry,
+    "guide",
+    overrides.outDir,
+  );
+  maybeWriteReviewQueue(reviewPath, review);
 
   const pendingDates: string[] = [];
   for (const c of classifications) {
@@ -737,6 +826,11 @@ export async function runGuidePipeline(
 
   writeQueryCursor(overrides.queryCursorPath, query_cursor);
 
+  const downloadDir =
+    overrides.downloadDir ??
+    process.env.CLIMBING_IMPORT_DOWNLOAD_DIR ??
+    join("/tmp", "climbing-import-downloads");
+
   for (const [uuid, path] of [...fetchedPaths]) {
     const c = classifications.find((x) => x.uuid === uuid);
     if (
@@ -749,6 +843,8 @@ export async function runGuidePipeline(
     if (!dry) await fetchBackend.deleteOriginal(path);
     fetchedPaths.delete(uuid);
   }
+
+  cleanupEmptyDownloadDir(downloadDir);
 
   return {
     job: "guide",
@@ -767,6 +863,7 @@ export async function runGuidePipeline(
       downloads_planned,
       meter_ocr,
       query_cursor,
+      review_path: reviewPath,
     },
     agentic,
   };

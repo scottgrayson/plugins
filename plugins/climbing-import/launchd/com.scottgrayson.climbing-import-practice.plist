@@ -1,16 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Practice job template — NOT installed by this PR. UNTESTED overnight path.
+  Practice job template — install with scripts/install.sh --practice.
 
   StartCalendarInterval (03:00 local): if the Mac is asleep at 03:00, launchd
   fires the job on wake. Do NOT use RunAtLoad loops.
 
-  Install later (owner-approved Mac steps):
-    bash scripts/install.sh --config
-    bash scripts/install.sh --practice
-
-  Photos under launchd may need a responsible app with Photos access — UNTESTED.
+  Photos: temporary LaunchAgent while logged in read Photos fine (photokit-fetch
+  exit 0). Sleep/lock overnight at 03:00 is still unproven — watch the first fire.
 -->
 <plist version="1.0">
 <dict>

@@ -142,20 +142,22 @@ describe("OCR pre-filter semantics", () => {
     assert.ok(looksLikeMeterText("36% | 4.9C"));
   });
 
-  it("unavailable OCR → not a meter (available=false)", async () => {
+  it("unavailable OCR → pending would-check (available=false)", async () => {
     const prev = process.env.CLIMBING_IMPORT_OCR_BIN;
     process.env.CLIMBING_IMPORT_OCR_BIN = join(tmpdir(), "missing-ocr-bin");
     const r = await prefilterMeterCandidate("u", "/tmp/nope.jpg");
     assert.equal(r.pass, false);
     assert.equal(r.available, false);
+    assert.equal(r.pending, true);
     if (prev === undefined) delete process.env.CLIMBING_IMPORT_OCR_BIN;
     else process.env.CLIMBING_IMPORT_OCR_BIN = prev;
   });
 
-  it("OCR without %/degree → pass=false", async () => {
+  it("OCR without %/degree → pass=false, pending=false", async () => {
     const r = await prefilterMeterCandidate("u", "x.jpg", async () => "hello world");
     assert.equal(r.pass, false);
     assert.equal(r.available, true);
+    assert.equal(r.pending, false);
   });
 });
 

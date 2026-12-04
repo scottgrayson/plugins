@@ -41,6 +41,44 @@ const METER_LABELS = new Set(["dial", "timepiece", "thermometer"]);
 
 const GUIDE_LABELS = new Set(["scenery", "landscape", "rock", "mountain", "cliff"]);
 
+/**
+ * Photos labels that mean an outdoor still is clearly not a boulder photo.
+ * Uncertain labels still go to Guide (prefer capturing more over dropping).
+ */
+const NON_BOULDER_STILL_LABELS = [
+  "vehicle",
+  "car",
+  "automobile",
+  "truck",
+  "van",
+  "motorcycle",
+  "engine",
+  "motor",
+  "food",
+  "meal",
+  "drink",
+  "beverage",
+  "document",
+  "text",
+  "paper",
+  "receipt",
+  "screenshot",
+  "appliance",
+  "refrigerator",
+  "microwave",
+  "oven",
+  "dishwasher",
+  "washing machine",
+];
+
+export function isClearlyNonBoulderStill(item: PhotoItem): boolean {
+  if (item.is_screenshot) return true;
+  const labels = lower(item.labels);
+  return labels.some((l) =>
+    NON_BOULDER_STILL_LABELS.some((n) => l === n || l.includes(n)),
+  );
+}
+
 function lower(xs: string[]): string[] {
   return xs.map((x) => x.toLowerCase());
 }
@@ -403,8 +441,17 @@ function classifyOne(
       };
     }
 
-    // Outdoor stills (incl. meter-only spots) that aren't meters → boulder/guide.
+    // Outdoor stills (incl. meter-only spots) that aren't meters → boulder/guide,
+    // unless Photos labels clearly say non-boulder (car/engine/food/document/…).
     if (outdoor && isImage(item) && !mixedPlace(match)) {
+      if (isClearlyNonBoulderStill(item)) {
+        return {
+          uuid: item.uuid,
+          category: "ignore",
+          destinations: [],
+          reasons: [...reasons, "outdoor still with non-boulder labels — skip"],
+        };
+      }
       return {
         uuid: item.uuid,
         category: "guide_photo",
