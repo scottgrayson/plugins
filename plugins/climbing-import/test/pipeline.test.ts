@@ -27,9 +27,15 @@ import {
 } from "../lib/practice.js";
 import { buildReviewQueue, photosDeepLink } from "../lib/review.js";
 import { MemoryAlbumBackend, sessionsAlbumCandidates } from "../lib/albums.js";
-import { resolveConfig, runPipeline } from "../lib/pipeline.js";
+import {
+  resolveConfig,
+  runGuidePipeline,
+  runPipeline,
+  runPracticePipeline,
+} from "../lib/pipeline.js";
 import { StubFetchBackend } from "../lib/fetch/stub.js";
 import { buildHelperArgv, PhotoKitFetchBackend } from "../lib/fetch/photokit.js";
+import { MemoryGuideSink } from "../lib/guide-sink.js";
 import { checkConditionsReading, dewPointC, round1 } from "../lib/dewpoint.js";
 import type { PhotoItem } from "../lib/types.js";
 
@@ -195,20 +201,58 @@ describe("fetch backends", () => {
 });
 
 describe("runPipeline integration (scripted)", () => {
-  it("separates scripted vs agentic work", async () => {
+  it("practice job separates scripted vs agentic work", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-pipe-"));
     const config = resolveConfig({
       places_path: PLACES,
-      state_path: join(dir, "state.json"),
-      conditions_csv_path: join(dir, "conditions.csv"),
-      review_queue_path: join(dir, "review.json"),
+      state_path: join(dir, "state-practice.json"),
+      review_queue_path: join(dir, "review-practice.json"),
       dry_run: true,
+      job: "practice",
     });
-    const computed = round1(dewPointC(20.6, 36));
-    const result = await runPipeline(FIXTURE, config, {
+    const result = await runPracticePipeline(FIXTURE, config, {
       fetch: new StubFetchBackend(),
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
+      skipPractice: true,
+      skipStateWrite: true,
+    });
+    assert.equal(result.job, "practice");
+    assert.ok(result.scripted.new_items > 0);
+    assert.ok(result.scripted.classifications.length > 0);
+    assert.ok(result.agentic.some((a) => a.kind === "prose_notes"));
+    const reviewFile = JSON.parse(
+      readFileSync(join(dir, "review-practice.json"), "utf8"),
+    );
+    assert.ok(Array.isArray(reviewFile.items));
+  });
+
+  it("guide job builds conditions rows + manifest without CSV by default", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-guide-"));
+    const sink = new MemoryGuideSink();
+    class PathFetch extends StubFetchBackend {
+      async fetchOriginal(req: { uuid: string; purpose: string }) {
+        const path = join(dir, `${req.uuid}.jpg`);
+        writeFileSync(path, "jpeg");
+        return { uuid: req.uuid, path, stub: false };
+      }
+    }
+    const computed = round1(dewPointC(20.6, 36));
+    const config = resolveConfig(
+      {
+        places_path: PLACES,
+        state_path: join(dir, "state-guide.json"),
+        review_queue_path: join(dir, "review-guide.json"),
+        conditions_csv_path: join(dir, "conditions.csv"),
+        write_conditions_csv: false,
+        dry_run: true,
+        job: "guide",
+      },
+      "guide",
+    );
+    const result = await runGuidePipeline(FIXTURE, config, {
+      fetch: new PathFetch(),
+      guideSink: sink,
       ocrExtract: async () => "36% 4.9C",
       meterReadings: new Map([
         [
@@ -216,21 +260,23 @@ describe("runPipeline integration (scripted)", () => {
           { air_c: 20.6, rh: 36, dew_c: computed, rock_c: 18 },
         ],
       ]),
-      skipPractice: true,
       skipStateWrite: true,
     });
-    assert.ok(result.scripted.new_items > 0);
-    assert.ok(result.scripted.classifications.length > 0);
-    assert.ok(result.scripted.conditions_rows.length === 1);
-    assert.ok(result.agentic.some((a) => a.kind === "prose_notes"));
-    assert.ok(result.agentic.some((a) => a.kind === "review_ask"));
-    // Without meter reading, meter_read agentic would appear; with reading, dew is scripted.
-    assert.ok(!result.agentic.some((a) => a.uuid === "photo-no-gps" && a.kind === "meter_read"));
-    const reviewFile = JSON.parse(readFileSync(join(dir, "review.json"), "utf8"));
-    assert.ok(Array.isArray(reviewFile.items));
+    assert.equal(result.job, "guide");
+    assert.equal(result.scripted.conditions_rows.length, 1);
+    assert.ok(result.scripted.guide_handoff.ok);
+    assert.ok(sink.entries.length >= 1);
+    assert.ok(
+      sink.entries.every((e) => e.preview_path.endsWith(".jpg")),
+    );
+    assert.ok(
+      !result.agentic.some(
+        (a) => a.uuid === "photo-no-gps" && a.kind === "meter_read",
+      ),
+    );
   });
 
-  it("second run with state skips processed", async () => {
+  it("second practice run with state skips processed", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-pipe2-"));
     const meta = join(dir, "meta.json");
     writeFileSync(meta, readFileSync(FIXTURE));
@@ -241,15 +287,14 @@ describe("runPipeline integration (scripted)", () => {
     const config = resolveConfig({
       places_path: PLACES,
       state_path: join(dir, "state.json"),
-      conditions_csv_path: join(dir, "conditions.csv"),
       review_queue_path: join(dir, "review.json"),
       dry_run: false,
       live_practice: false,
+      job: "practice",
     });
     const first = await runPipeline(meta, config, {
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
-      ocrExtract: async () => "36%",
     });
     assert.ok(first.scripted.new_items > 0);
     assert.ok(
@@ -259,7 +304,6 @@ describe("runPipeline integration (scripted)", () => {
     const second = await runPipeline(meta, config, {
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
-      ocrExtract: async () => "36%",
     });
     assert.equal(second.scripted.new_items, 0);
     delete process.env.CLIMBING_IMPORT_PRACTICE_BIN;

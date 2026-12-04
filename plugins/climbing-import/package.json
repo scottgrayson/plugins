@@ -1,7 +1,7 @@
 {
   "name": "climbing-import",
   "version": "0.1.0",
-  "description": "Overnight climbing media import from Apple Photos metadata into Practice + conditions notes",
+  "description": "Overnight climbing media import from Apple Photos: Practice (session videos) + Guide (boulder/conditions photos)",
   "private": true,
   "type": "module",
   "license": "MIT",

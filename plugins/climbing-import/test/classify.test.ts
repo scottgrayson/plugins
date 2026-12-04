@@ -40,8 +40,7 @@ describe("classifyItems fixture", () => {
     assert.equal(byUuid["photo-no-gps"].category, "conditions_photo");
     assert.equal(byUuid["photo-no-gps"].needs_meter_confirm, true);
     assert.equal(byUuid["photo-no-gps"].needs_meter_ocr, true);
-    assert.ok(byUuid["photo-no-gps"].destinations.includes("coach"));
-    assert.ok(byUuid["photo-no-gps"].destinations.includes("guide"));
+    assert.deepEqual(byUuid["photo-no-gps"].destinations, ["guide"]);
   });
 
   it("fills no-gps from neighbors", () => {

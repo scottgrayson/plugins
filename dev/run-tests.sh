@@ -686,7 +686,9 @@ fi
 
 # climbing-import brand/layout smoke
 if [[ -f "$CI_PLUGIN/.cursor-plugin/plugin.json" && -f "$CI_PLUGIN/.claude-plugin/plugin.json" \
-  && -f "$CI_PLUGIN/skills/climbing-import/SKILL.md" && -f "$CI_PLUGIN/README.md" ]]; then
+  && -f "$CI_PLUGIN/skills/climbing-import/SKILL.md" && -f "$CI_PLUGIN/README.md" \
+  && -f "$CI_PLUGIN/launchd/com.scottgrayson.climbing-import-practice.plist" \
+  && -f "$CI_PLUGIN/launchd/com.scottgrayson.climbing-import-guide.plist" ]]; then
   echo "PASS climbing-import plugin layout files present"
   PASS=$((PASS + 1))
 else

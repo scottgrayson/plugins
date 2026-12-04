@@ -1,14 +1,26 @@
 /**
  * Optional ~/.config/climbing-import/config.json overlay.
- * Excluded albums and live_practice flags live here so owner decisions
- * (e.g. whether to exclude Projects) stay outside the public repo.
+ * Practice and Guide keep separate excluded_albums so Projects can stay in
+ * Guide while excluded from Practice until the owner confirms.
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import type { PipelineConfig } from "./types.js";
+import type { ImportJob, PipelineConfig } from "./types.js";
+import {
+  DEFAULT_GUIDE_EXCLUDED_ALBUMS,
+  DEFAULT_PRACTICE_EXCLUDED_ALBUMS,
+} from "./types.js";
+
+export interface JobConfigSection {
+  excluded_albums?: string[];
+  live_practice?: boolean;
+}
 
 export interface ClimbingImportConfigFile {
+  /** @deprecated Prefer practice.excluded_albums / guide.excluded_albums. */
   excluded_albums?: string[];
+  practice?: JobConfigSection;
+  guide?: JobConfigSection;
   board_album?: string;
   sends_album?: string;
   sessions_album?: string;
@@ -18,6 +30,9 @@ export interface ClimbingImportConfigFile {
   confident_video_bytes?: number;
   tiny_video_bytes?: number;
   tiny_video_seconds?: number;
+  write_conditions_csv?: boolean;
+  guide_image_max_px?: number;
+  guide_manifest_path?: string;
 }
 
 export function loadConfigFile(path: string): ClimbingImportConfigFile {
@@ -26,23 +41,50 @@ export function loadConfigFile(path: string): ClimbingImportConfigFile {
   return raw && typeof raw === "object" ? raw : {};
 }
 
+export function excludedAlbumsForJob(
+  file: ClimbingImportConfigFile,
+  job: ImportJob,
+): string[] {
+  if (job === "practice") {
+    return (
+      file.practice?.excluded_albums ??
+      file.excluded_albums ??
+      [...DEFAULT_PRACTICE_EXCLUDED_ALBUMS]
+    );
+  }
+  return file.guide?.excluded_albums ?? [...DEFAULT_GUIDE_EXCLUDED_ALBUMS];
+}
+
 export function applyConfigFile(
   config: PipelineConfig,
   file: ClimbingImportConfigFile,
+  job: ImportJob = config.job,
 ): PipelineConfig {
+  const live =
+    job === "practice"
+      ? (file.practice?.live_practice ??
+        file.live_practice ??
+        config.live_practice)
+      : false;
+
   return {
     ...config,
-    excluded_albums: file.excluded_albums ?? config.excluded_albums,
+    job,
+    excluded_albums: excludedAlbumsForJob(file, job),
     board_album: file.board_album ?? config.board_album,
     sends_album: file.sends_album ?? config.sends_album,
     sessions_album: file.sessions_album ?? config.sessions_album,
     practice_album: file.practice_album ?? config.practice_album,
-    live_practice: file.live_practice ?? config.live_practice,
+    live_practice: live,
     conditions_window_min:
       file.conditions_window_min ?? config.conditions_window_min,
     confident_video_bytes:
       file.confident_video_bytes ?? config.confident_video_bytes,
     tiny_video_bytes: file.tiny_video_bytes ?? config.tiny_video_bytes,
     tiny_video_seconds: file.tiny_video_seconds ?? config.tiny_video_seconds,
+    write_conditions_csv:
+      file.write_conditions_csv ?? config.write_conditions_csv,
+    guide_image_max_px: file.guide_image_max_px ?? config.guide_image_max_px,
+    guide_manifest_path: file.guide_manifest_path ?? config.guide_manifest_path,
   };
 }

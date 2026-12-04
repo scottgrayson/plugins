@@ -1,10 +1,17 @@
 # climbing-import
 
-Overnight import of climbing media from an Apple Photos (iCloud) library: session videos go to the Practice app for clipping, meter photos become conditions CSV rows, and auto-discovered items are added to the Photos album **Sessions**.
+Overnight import of climbing media from an Apple Photos (iCloud) library — **two jobs** in one plugin, sharing the Photos metadata scan, dedupe, place matching, and place-fill:
 
-This PR ships **code + unit tests only**. It is **not** installed or run on a Mac yet — the owner approves Mac steps later (`scripts/install.sh --config` then `--plist`).
+| Job | CLI | What | State / lock / launchd |
+| --- | --- | --- | --- |
+| **Practice** | `climbing-import practice` | Indoor + outdoor **session videos** → clips → Practice via `practice-import`; Sessions album add | `state-practice.json`, `run-practice.lock`, plist **03:00** |
+| **Guide** | `climbing-import guide` | **Boulder / guide photos** + **thermometer/conditions** (timing + outdoor place, OCR pre-filter) → Guide sink | `state-guide.json`, `run-guide.lock`, plist **03:15** |
 
-Requires **Node 22+**. Wraps an installed `practice-import` CLI when present.
+Coach reads conditions from Guide, so the brain **CSV writer is off by default** (dew-point + conditions-row helpers stay as a library). The Guide sink is a **manifest writer** (JSONL: uuid, kind, date, place name, downsized JPEG path; JPEG deleted after hand-off). A real Guide upload adapter lands in a follow-up.
+
+This PR ships **code + unit tests only**. It is **not** installed or run on a Mac yet — the owner approves Mac steps later (`scripts/install.sh --config` then `--practice` / `--guide` or `--all`).
+
+Requires **Node 22+**.
 
 ---
 
@@ -12,19 +19,11 @@ Requires **Node 22+**. Wraps an installed `practice-import` CLI when present.
 
 | Layer | What | Where |
 | --- | --- | --- |
-| **SCRIPTED** | Place fill-in (full neighbor pool), fingerprint/trim dedupe, classify/route, OCR meter pre-filter, dew check, CSV, sessions (off-place attach), Practice handoff with video720 paths, Sessions album ensure+add, lock + resumable state | `lib/*`, `bin/climbing-import` |
-| **AGENTIC** | Meter digit vision **after** OCR pass, prose notes, review Q&A one at a time | `skills/climbing-import/SKILL.md` |
-| **HUMAN (later)** | launchd, places/config (excluded albums, mixed `counts_as_climbing`), Keychain Infisical items | `scripts/install.sh` |
-
----
-
-## Performance
-
-1. Metadata-only first via **incremental** `osxphotos query --added-after` / `--added-in-last` (not full-library nightly).
-2. Fetch only when needed: Practice → **video720**; meters → **image**; screen recordings → mid-frame; delete proxies after handoff.
-3. Dedupe by `fingerprint` (union albums) + collapse trimmed copies.
-4. New items + resumable `completed_session_ids` (only exit 0 completes a session).
-5. Never `osxphotos export --download-missing`.
+| **SCRIPTED (shared)** | Incremental osxphotos query, fingerprint/trim dedupe, place-fill (full neighbor pool), cluster match | `lib/scan.ts`, `lib/metadata.ts`, … |
+| **SCRIPTED (practice)** | Session classify, video720 fetch, practice-import handoff (exit 0 only), Sessions album, lock + resume | `lib/pipeline.ts` `runPracticePipeline` |
+| **SCRIPTED (guide)** | Guide/conditions classify, PhotoKit **`image --max`** previews (never originals), OCR pre-filter, Guide manifest sink | `runGuidePipeline`, `lib/guide-sink.ts` |
+| **AGENTIC** | Meter digit vision **after** OCR pass, prose notes, review Q&A | `skills/climbing-import/SKILL.md` |
+| **HUMAN (later)** | launchd, places/config (excluded albums, mixed `counts_as_climbing`), Keychain Infisical | `scripts/install.sh` |
 
 ---
 
@@ -32,47 +31,55 @@ Requires **Node 22+**. Wraps an installed `practice-import` CLI when present.
 
 `~/.config/climbing-import/config.json` (see `examples/config.example.json`):
 
-- `excluded_albums` — default `["Rigs"]`; owner decides whether to add **Projects**
-- `live_practice` — when true (and not `--dry-run`), practice-import runs for real
-- places.json `kind: mixed` + optional `counts_as_climbing: true|false` (owner decision per mixed place)
+```json
+{
+  "practice": { "excluded_albums": ["Rigs", "Projects"], "live_practice": false },
+  "guide": { "excluded_albums": ["Rigs"] }
+}
+```
+
+- **Practice** defaults: exclude **Rigs** + **Projects**
+- **Guide** defaults: exclude **Rigs** only (Projects included until owner confirms)
+- places.json `kind: mixed` + optional `counts_as_climbing: true|false`
 
 ---
 
-## Credentials (Keychain → Infisical)
+## Credentials (Practice only)
 
-Service `climbing-import` (override `CLIMBING_IMPORT_KEYCHAIN_SERVICE`), accounts `INFISICAL_CLIENT_ID` / `INFISICAL_CLIENT_SECRET`. Overnight injects them into the practice-import child only; never logged. `practice-import` pulls `PRACTICE_MCP_WRITE_KEY` from Infisical.
+Keychain service `climbing-import`: `INFISICAL_CLIENT_ID` / `INFISICAL_CLIENT_SECRET` → practice-import child only. `practice-import` pulls `PRACTICE_MCP_WRITE_KEY` from Infisical.
 
 ---
 
 ## Schedule / PATH
 
-- launchd: **`StartCalendarInterval` 03:00** (fires on wake); `RunAtLoad` false; lock dir.
-- PATH includes `~/.local/bin` (osxphotos) and `CLIMBING_IMPORT_NODE_BIN` (e.g. nvm node when Homebrew node is broken).
-- Default practice-import: `~/.local/share/climbing-import/practice-app/tools/practice-import/bin/practice-import`.
+- Practice plist: **03:00**; Guide plist: **03:15** (`StartCalendarInterval`, fires on wake)
+- PATH includes `~/.local/bin` (osxphotos) and `CLIMBING_IMPORT_NODE_BIN`
+- Incremental query: `--added-after` / `--added-in-last` (not full-library nightly)
 
 ---
 
 ## PhotoKit helper
 
 Mac-tested under Terminal. Compile: `swiftc -O -o photokit-fetch photokit-fetch.swift`.  
+Practice → **video720**; Guide → **`image --max`** (default long side 1000). Never originals for either job.  
 **launchd Photos access via a responsible app remains UNTESTED.**
 
 ---
 
 ## Classification highlights
 
-- osxphotos fields: `original_filename`, `original_filesize`, `imported_by` (WhatsApp), `fingerprint`
-- Skip Practice album / `practice-*` filenames; excluded albums from config
-- Meter candidates: **timing + outdoor place** (labels secondary); never in mixed; OCR pre-filter before agentic
-- Outdoor place + ≥10 MB video → confident session; mixed without climbing → review only; tiny/short videos → review
-- Off-place videos attach to nearest same-day session (≤90 min) or Photos place name
+- osxphotos: `original_filename`, `original_filesize`, `imported_by` (WhatsApp), `fingerprint`
+- Skip Practice album / `practice-*`; excluded albums per job from config
+- Meters: timing + outdoor place; OCR pre-filter; Guide destination only
+- Outdoor ≥10 MB video → confident Practice session; mixed without climbing → review
 - PNG screenshots with climbing labels → review
 
 ---
 
 ## Untested on CI / not yet installed
 
-- launchd overnight job
-- osascript album create/add (CLI defaults to osascript on Darwin)
+- launchd overnight jobs (practice + guide)
+- osascript album create/add (Practice defaults to osascript on Darwin)
 - Live practice-import / Infisical
-- launchd Photos access via responsible app
+- Real Guide API upload (manifest sink only for now)
+- launchd Photos access via a responsible app

@@ -333,7 +333,7 @@ function classifyOne(
       return {
         uuid: item.uuid,
         category: "conditions_photo",
-        destinations: ["coach", "guide"],
+        destinations: ["guide"],
         reasons: [
           ...reasons,
           meterish ? "meter label + outdoor timing" : "timing + outdoor place",
@@ -347,7 +347,7 @@ function classifyOne(
       return {
         uuid: item.uuid,
         category: "conditions_photo",
-        destinations: ["coach", "guide"],
+        destinations: ["guide"],
         reasons: [...reasons, "meter label", "needs OCR pre-filter then agentic meter confirm"],
         needs_meter_confirm: true,
         needs_meter_ocr: true,
@@ -437,7 +437,7 @@ export function classifyItems(
     sendsAlbum: options.sendsAlbum ?? "Sends",
     boardAlbum: options.boardAlbum ?? "Board",
     practiceAlbum: options.practiceAlbum ?? "Practice",
-    excludedAlbums: options.excludedAlbums ?? ["Rigs"],
+    excludedAlbums: options.excludedAlbums ?? ["Rigs", "Projects"],
     conditionsWindowMin: options.conditionsWindowMin ?? 45,
     confidentVideoBytes: options.confidentVideoBytes ?? 10_000_000,
     tinyVideoBytes: options.tinyVideoBytes ?? 3_000_000,
@@ -517,12 +517,34 @@ export function classifyItems(
   });
 }
 
-/** Items that need a media fetch (video720 / JPEG / mid-frame). */
-export function needsOriginalDownload(c: Classification): boolean {
+/** Practice job: video720 (or mid-frame for screen-recording review). */
+export function needsPracticeFetch(c: Classification): boolean {
   if (c.category === "session_video" && c.destinations.includes("coach")) {
     return true;
   }
-  if (c.needs_meter_confirm || c.needs_meter_ocr) return true;
   if (c.needs_mid_frame) return true;
   return false;
+}
+
+/**
+ * Guide job: downsized JPEG via PhotoKit `image --max` (never originals) for
+ * boulder/guide photos and meter candidates.
+ */
+export function needsGuideFetch(c: Classification): boolean {
+  if (c.category === "guide_photo" && c.destinations.includes("guide")) {
+    return true;
+  }
+  if (
+    c.category === "conditions_photo" &&
+    c.destinations.includes("guide") &&
+    (c.needs_meter_confirm || c.needs_meter_ocr)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** @deprecated Prefer needsPracticeFetch / needsGuideFetch. */
+export function needsOriginalDownload(c: Classification): boolean {
+  return needsPracticeFetch(c) || needsGuideFetch(c);
 }

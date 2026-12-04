@@ -1,23 +1,33 @@
 #!/usr/bin/env node
 /**
- * climbing-import CLI — scripted overnight pipeline entrypoint.
+ * climbing-import CLI — practice + guide overnight jobs sharing one Photos scan.
  * Agentic steps are reported, not executed.
  */
 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveConfig, runPipeline } from "./pipeline.js";
+import {
+  resolveConfig,
+  runGuidePipeline,
+  runPracticePipeline,
+} from "./pipeline.js";
 import { applyConfigFile, loadConfigFile } from "./config-file.js";
 import { loadMetadataJson } from "./metadata.js";
 import { fillMissingPlaces, applyPlaceFills } from "./place-fill.js";
 import { loadPlaces, matchAllClusters } from "./clusters.js";
-import { classifyItems, needsOriginalDownload } from "./classify.js";
+import {
+  classifyItems,
+  needsGuideFetch,
+  needsPracticeFetch,
+} from "./classify.js";
 import { dedupePipeline } from "./dedupe.js";
 import { checkConditionsReading, dewPointC, round1 } from "./dewpoint.js";
 import { StubFetchBackend } from "./fetch/stub.js";
 import { PhotoKitFetchBackend } from "./fetch/photokit.js";
 import { MemoryAlbumBackend, OsascriptAlbumBackend } from "./albums.js";
+import { ManifestGuideSink } from "./guide-sink.js";
+import type { ImportJob } from "./types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = HERE.includes("/dist/lib")
@@ -28,27 +38,37 @@ function usage(): never {
   console.log(`Usage: climbing-import <command> [options]
 
 Commands:
-  run --metadata JSON --places JSON [options]
-      SCRIPTED overnight pipeline on osxphotos-query JSON (new items only).
+  practice --metadata JSON --places JSON [options]
+      Session videos (indoor/outdoor) → Practice + Sessions album.
+      Own state: ~/.config/climbing-import/state-practice.json
 
-  classify --metadata JSON --places JSON
+  guide --metadata JSON --places JSON [options]
+      Guide photos + conditions meters → Guide sink (JSONL manifest for now).
+      Previews via PhotoKit image --max (never originals).
+      Own state: ~/.config/climbing-import/state-guide.json
+
+  run …                 Alias for practice (compat).
+
+  classify --metadata JSON --places JSON [--job practice|guide]
       Metadata-only classification (no downloads, no state write).
 
   dewcheck --air C --rh PCT --dew C [--rock C]
-      Magnus dew-point check for a meter triple.
+      Magnus dew-point check (library helper for Guide / Coach).
 
-  fetch-plan --metadata JSON --places JSON
-      List UUIDs that would need media fetches (video720 / image / mid-frame).
+  fetch-plan --metadata JSON --places JSON [--job practice|guide]
+      List UUIDs that would need media fetches.
 
-Options for run:
-  --state PATH           Processed UUID state (default ~/.config/climbing-import/state.json)
-  --config PATH          Optional config.json (excluded_albums, live_practice, …)
-  --conditions-csv PATH  Conditions CSV output path
+Options:
+  --state PATH           Job state file
+  --config PATH          config.json (practice/guide excluded_albums, …)
   --review-queue PATH    Review queue JSON path
+  --guide-manifest PATH  Guide JSONL manifest (guide job)
+  --conditions-csv PATH  Optional CSV (off unless --write-conditions-csv)
+  --write-conditions-csv Append dew-checked rows (default: off; Coach reads Guide)
   --dry-run              Do not write state; Practice uses --dry-run
-  --live-practice        Allow real practice-import when not --dry-run (needs Infisical env)
+  --live-practice        Real practice-import when not --dry-run (Infisical env)
   --fetch stub|photokit  Fetch backend (default stub)
-  --albums memory|osascript  Album backend (default: osascript on Darwin, else memory)
+  --albums memory|osascript  Album backend (practice; default osascript on Darwin)
 
 Environment:
   CLIMBING_IMPORT_PRACTICE_BIN
@@ -56,7 +76,7 @@ Environment:
   CLIMBING_IMPORT_DOWNLOAD_DIR
   CLIMBING_IMPORT_KEYCHAIN_SERVICE
   CLIMBING_IMPORT_NODE_BIN
-  INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET  (child-only; never logged)
+  INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET  (practice child only; never logged)
 `);
   process.exit(2);
 }
@@ -71,20 +91,30 @@ function hasFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
-function defaultPaths() {
+function defaultPaths(job: ImportJob) {
   const root = join(homedir(), ".config", "climbing-import");
   return {
-    state_path: join(root, "state.json"),
+    root,
+    state_path: join(
+      root,
+      job === "guide" ? "state-guide.json" : "state-practice.json",
+    ),
+    review_queue_path: join(
+      root,
+      job === "guide" ? "review-guide.json" : "review-practice.json",
+    ),
+    guide_manifest_path: join(root, "guide-manifest.jsonl"),
     conditions_csv_path: join(root, "conditions.csv"),
-    review_queue_path: join(root, "review-queue.json"),
     config_path: join(root, "config.json"),
   };
 }
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const cmd = argv[0];
+  let cmd = argv[0];
   if (!cmd || cmd === "-h" || cmd === "--help") usage();
+
+  if (cmd === "run") cmd = "practice";
 
   if (cmd === "dewcheck") {
     const air = Number(argValue(argv, "--air"));
@@ -107,7 +137,12 @@ async function main(): Promise<void> {
     process.exit(check.result === "pass" ? 0 : 1);
   }
 
-  if (cmd === "classify" || cmd === "fetch-plan" || cmd === "run") {
+  if (
+    cmd === "classify" ||
+    cmd === "fetch-plan" ||
+    cmd === "practice" ||
+    cmd === "guide"
+  ) {
     const metadata = argValue(argv, "--metadata");
     const places = argValue(argv, "--places");
     if (!metadata || !places) {
@@ -115,7 +150,10 @@ async function main(): Promise<void> {
       process.exit(2);
     }
 
-    const defaults = defaultPaths();
+    const jobFlag = (argValue(argv, "--job") as ImportJob | undefined) ?? undefined;
+    const job: ImportJob =
+      cmd === "guide" || jobFlag === "guide" ? "guide" : "practice";
+    const defaults = defaultPaths(job);
     const cfgFile = loadConfigFile(
       argValue(argv, "--config") ?? defaults.config_path,
     );
@@ -126,47 +164,92 @@ async function main(): Promise<void> {
       const filled = applyPlaceFills(items, fills);
       const placeList = loadPlaces(places);
       const matches = matchAllClusters(filled, placeList);
+      let config = resolveConfig(
+        {
+          places_path: places,
+          state_path: defaults.state_path,
+          review_queue_path: defaults.review_queue_path,
+          job,
+        },
+        job,
+      );
+      config = applyConfigFile(config, cfgFile, job);
       const classifications = classifyItems(filled, matches, {
-        excludedAlbums: cfgFile.excluded_albums,
-        practiceAlbum: cfgFile.practice_album,
+        excludedAlbums: config.excluded_albums,
+        practiceAlbum: config.practice_album,
       });
       if (cmd === "fetch-plan") {
-        const plan = classifications
-          .filter(needsOriginalDownload)
-          .map((c) => ({
-            uuid: c.uuid,
-            category: c.category,
-            needs_meter_confirm: Boolean(c.needs_meter_confirm),
-            needs_mid_frame: Boolean(c.needs_mid_frame),
-          }));
-        console.log(JSON.stringify({ downloads: plan }, null, 2));
+        const need =
+          job === "guide" ? needsGuideFetch : needsPracticeFetch;
+        const plan = classifications.filter(need).map((c) => ({
+          uuid: c.uuid,
+          category: c.category,
+          needs_meter_confirm: Boolean(c.needs_meter_confirm),
+          needs_mid_frame: Boolean(c.needs_mid_frame),
+          fetch:
+            job === "guide"
+              ? "image --max"
+              : c.needs_mid_frame
+                ? "mid_frame"
+                : "video720",
+        }));
+        console.log(JSON.stringify({ job, downloads: plan }, null, 2));
         return;
       }
-      console.log(JSON.stringify({ fills, matches, classifications }, null, 2));
+      console.log(
+        JSON.stringify(
+          { job, excluded_albums: config.excluded_albums, fills, matches, classifications },
+          null,
+          2,
+        ),
+      );
       return;
     }
 
-    let config = resolveConfig({
-      places_path: places,
-      state_path: argValue(argv, "--state") ?? defaults.state_path,
-      conditions_csv_path:
-        argValue(argv, "--conditions-csv") ?? defaults.conditions_csv_path,
-      review_queue_path:
-        argValue(argv, "--review-queue") ?? defaults.review_queue_path,
-      dry_run: hasFlag(argv, "--dry-run"),
-      live_practice: hasFlag(argv, "--live-practice"),
-    });
-    config = applyConfigFile(config, cfgFile);
+    let config = resolveConfig(
+      {
+        places_path: places,
+        state_path: argValue(argv, "--state") ?? defaults.state_path,
+        review_queue_path:
+          argValue(argv, "--review-queue") ?? defaults.review_queue_path,
+        conditions_csv_path:
+          argValue(argv, "--conditions-csv") ?? defaults.conditions_csv_path,
+        guide_manifest_path:
+          argValue(argv, "--guide-manifest") ?? defaults.guide_manifest_path,
+        write_conditions_csv: hasFlag(argv, "--write-conditions-csv"),
+        dry_run: hasFlag(argv, "--dry-run"),
+        live_practice: hasFlag(argv, "--live-practice"),
+        job,
+      },
+      job,
+    );
+    config = applyConfigFile(config, cfgFile, job);
     if (hasFlag(argv, "--live-practice")) config.live_practice = true;
     if (hasFlag(argv, "--dry-run")) config.dry_run = true;
+    if (hasFlag(argv, "--write-conditions-csv")) {
+      config.write_conditions_csv = true;
+    }
 
     const fetchName = argValue(argv, "--fetch") ?? "stub";
     const fetch =
       fetchName === "photokit"
         ? new PhotoKitFetchBackend({
-            dryPlan: config.dry_run && !config.live_practice,
+            dryPlan: config.dry_run && !(job === "practice" && config.live_practice),
+            imageMaxPx: config.guide_image_max_px,
           })
         : new StubFetchBackend();
+
+    if (job === "guide") {
+      const result = await runGuidePipeline(metadata, config, {
+        fetch,
+        guideSink: new ManifestGuideSink(
+          config.guide_manifest_path ?? defaults.guide_manifest_path,
+        ),
+        skipStateWrite: config.dry_run,
+      });
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
 
     const albumsFlag = argValue(argv, "--albums");
     const albums =
@@ -179,7 +262,7 @@ async function main(): Promise<void> {
             )
           : new MemoryAlbumBackend();
 
-    const result = await runPipeline(metadata, config, {
+    const result = await runPracticePipeline(metadata, config, {
       fetch,
       albums,
       preferMemoryAlbums: albumsFlag === "memory",

@@ -73,6 +73,9 @@ export type Category =
 
 export type Destination = "coach" | "guide";
 
+/** Overnight job: Practice (session videos) or Guide (boulder + conditions photos). */
+export type ImportJob = "practice" | "guide";
+
 export interface Classification {
   uuid: string;
   category: Category;
@@ -145,12 +148,25 @@ export interface ReviewItem {
 export interface PipelineConfig {
   places_path: string;
   state_path: string;
-  conditions_csv_path: string;
   review_queue_path: string;
+  /**
+   * Optional conditions CSV path. Default path does NOT write CSV (Coach reads
+   * conditions from Guide). Library helpers remain for optional/export use.
+   */
+  conditions_csv_path?: string;
+  /** When true and conditions_csv_path set, append dew-checked rows (off by default). */
+  write_conditions_csv: boolean;
+  /** Guide JSONL manifest path (guide job). */
+  guide_manifest_path?: string;
+  /** Long-side max for Guide PhotoKit `image --max` previews (never originals). */
+  guide_image_max_px: number;
   board_album: string;
   sends_album: string;
   sessions_album: string;
-  /** Albums excluded from session import (default includes Rigs; Projects is owner decision). */
+  /**
+   * Albums excluded for this job. Practice defaults to Rigs+Projects; Guide
+   * defaults to Rigs only (Projects included until owner confirms).
+   */
   excluded_albums: string[];
   practice_album: string;
   neighbor_window_min: number;
@@ -171,17 +187,23 @@ export interface PipelineConfig {
   dry_run: boolean;
   /** When true and not dry_run, invoke practice-import for real (needs Infisical env). */
   live_practice: boolean;
+  job: ImportJob;
 }
+
+/** Practice job: exclude Rigs + Projects by default (Projects still owner-confirmable). */
+export const DEFAULT_PRACTICE_EXCLUDED_ALBUMS = ["Rigs", "Projects"];
+
+/** Guide job: exclude Rigs; Projects included by default until owner confirms. */
+export const DEFAULT_GUIDE_EXCLUDED_ALBUMS = ["Rigs"];
 
 export const DEFAULT_PIPELINE_CONFIG: Omit<
   PipelineConfig,
-  "places_path" | "state_path" | "conditions_csv_path" | "review_queue_path"
+  "places_path" | "state_path" | "review_queue_path"
 > = {
   board_album: "Board",
   sends_album: "Sends",
   sessions_album: "Sessions",
-  // Owner may add "Projects" in ~/.config/climbing-import/config.json — undecided here.
-  excluded_albums: ["Rigs"],
+  excluded_albums: [...DEFAULT_PRACTICE_EXCLUDED_ALBUMS],
   practice_album: "Practice",
   neighbor_window_min: 30,
   neighbor_max_separation_m: 300,
@@ -196,4 +218,7 @@ export const DEFAULT_PIPELINE_CONFIG: Omit<
   rock_temp_max_c: 60,
   dry_run: false,
   live_practice: false,
+  write_conditions_csv: false,
+  guide_image_max_px: 1000,
+  job: "practice",
 };

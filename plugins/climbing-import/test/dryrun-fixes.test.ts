@@ -351,10 +351,10 @@ describe("practice handoff wiring + exit codes", () => {
     const config = resolveConfig({
       places_path: PLACES,
       state_path: join(dir, "state.json"),
-      conditions_csv_path: join(dir, "c.csv"),
       review_queue_path: join(dir, "r.json"),
       dry_run: false,
       live_practice: false,
+      job: "practice",
     });
     // No practice-import on PATH → exitCode null → sessions_completed empty
     const prev = process.env.CLIMBING_IMPORT_PRACTICE_BIN;
@@ -363,7 +363,6 @@ describe("practice handoff wiring + exit codes", () => {
       fetch: new StubFetchBackend(),
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
-      ocrExtract: async () => "36% 20.6C",
       skipStateWrite: false,
     });
     assert.equal(result.scripted.sessions_completed.length, 0);
@@ -397,16 +396,15 @@ exit 0
     const config = resolveConfig({
       places_path: PLACES,
       state_path: join(dir, "state.json"),
-      conditions_csv_path: join(dir, "c.csv"),
       review_queue_path: join(dir, "r.json"),
       dry_run: false,
       live_practice: false,
+      job: "practice",
     });
     const result = await runPipeline(FIXTURE, config, {
       fetch: new PathFetch(),
       albums: new MemoryAlbumBackend(),
       preferMemoryAlbums: true,
-      ocrExtract: async () => "36%",
     });
     assert.ok(result.scripted.sessions_completed.length > 0);
     assert.ok(result.scripted.practice_results.every((p) => p.ok));

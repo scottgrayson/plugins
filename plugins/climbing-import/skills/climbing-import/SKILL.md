@@ -1,10 +1,17 @@
 ---
 name: climbing-import
-description: Run the climbing-import scripted pipeline and perform agentic follow-ups (meter vision, dew check, prose notes, review Q&A). Use when asked to import climbing sessions from Photos, read condition meters, or process the overnight review queue.
+description: Run climbing-import practice and guide scripted jobs and perform agentic follow-ups (meter vision, dew check, prose notes, review Q&A). Use when asked to import climbing sessions from Photos, send boulder/conditions photos to Guide, or process overnight review queues.
 disable-model-invocation: true
 ---
 
 # climbing-import
+
+Two overnight jobs share one Photos metadata scan (dedupe, place-fill, clusters) then diverge:
+
+| Job | Command | Destination |
+| --- | --- | --- |
+| Practice | `climbing-import practice` | Session videos → Practice + Sessions album |
+| Guide | `climbing-import guide` | Guide photos + conditions meters → Guide sink |
 
 Separate **scripted** work (deterministic CLI) from **agentic** work (you). Do not install launchd or run `scripts/install.sh` unless the owner explicitly asks.
 
@@ -19,29 +26,36 @@ CI_BIN="$CI_ROOT/bin/climbing-import"
 
 ## Scripted first
 
-1. Ensure places config exists outside the repo (`~/.config/climbing-import/places.json`). Copy from `examples/places.example.json` if needed — never commit real coordinates.
-2. Obtain metadata with **`osxphotos query --json` only**. Never `osxphotos export --download-missing`.
-3. Run classification / overnight scripted pass:
+1. Ensure places + config exist outside the repo (`~/.config/climbing-import/`). Copy from `examples/` — never commit real coordinates. Confirm `practice.excluded_albums` / `guide.excluded_albums` (Projects default: excluded from practice, included in guide).
+2. Obtain metadata with **`osxphotos query --json` only** (prefer `--added-after` / `--added-in-last`). Never `osxphotos export --download-missing`.
+3. Run each job:
 
 ```bash
-"$CI_BIN" run \
-  --metadata "$HOME/.config/climbing-import/metadata-latest.json" \
+"$CI_BIN" practice \
+  --metadata "$HOME/.config/climbing-import/metadata-practice-latest.json" \
   --places "$HOME/.config/climbing-import/places.json" \
-  --state "$HOME/.config/climbing-import/state.json" \
-  --conditions-csv "${CLIMBING_IMPORT_CONDITIONS_CSV:-$HOME/.config/climbing-import/conditions.csv}" \
-  --review-queue "$HOME/.config/climbing-import/review-queue.json" \
+  --state "$HOME/.config/climbing-import/state-practice.json" \
+  --review-queue "$HOME/.config/climbing-import/review-practice.json" \
+  --fetch stub
+
+"$CI_BIN" guide \
+  --metadata "$HOME/.config/climbing-import/metadata-guide-latest.json" \
+  --places "$HOME/.config/climbing-import/places.json" \
+  --state "$HOME/.config/climbing-import/state-guide.json" \
+  --review-queue "$HOME/.config/climbing-import/review-guide.json" \
+  --guide-manifest "$HOME/.config/climbing-import/guide-manifest.jsonl" \
   --fetch stub
 ```
 
-Use `--fetch photokit` on a Mac after compiling `helpers/photokit-fetch` (`swiftc -O -o photokit-fetch photokit-fetch.swift`) and granting Photos access to that binary. `--dry-run` skips state writes.
+Use `--fetch photokit` on a Mac after compiling `helpers/photokit-fetch`. Guide always uses **`image --max`** previews (never originals). Practice uses **video720**. `--dry-run` skips state writes.
 
-Inspect JSON stdout: `scripted` vs `agentic` arrays.
+Inspect JSON stdout: `job`, `scripted`, `agentic`.
 
-## Agentic: meter digits
+## Agentic: meter digits (Guide)
 
-For each `agentic` item with `kind: "meter_read"` (or classifications with `needs_meter_confirm`):
+For each Guide `agentic` item with `kind: "meter_read"` (after OCR pre-filter pass):
 
-1. Open the Photos item via `photos_ref` / uuid (fetch `--mode image` JPEG only if required — not full originals).
+1. Open the Photos item / downsized JPEG (`image --max`) — not full originals.
 2. Read **air °C**, **RH %**, **dew °C**, optional **rock °C** with vision.
 3. Run the scripted dew check:
 
@@ -49,24 +63,28 @@ For each `agentic` item with `kind: "meter_read"` (or classifications with `need
 "$CI_BIN" dewcheck --air 20.6 --rh 36 --dew 4.9 --rock 18
 ```
 
-4. If the check rejects, re-read digits or mark the row `reject` — do not invent values.
-5. Append-worthy rows go through a re-run of `run` with meter readings supplied by the owner tooling, or write CSV via the library; keep `source_uuid` as the Photos uuid.
+4. If the check rejects, re-read digits — do not invent values.
+5. Conditions feed Guide (Coach reads Guide). Optional local CSV via `--write-conditions-csv` / library helpers only.
 
-## Agentic: prose notes
+## Agentic: prose notes (Practice)
 
-For each `prose_notes` session after Practice clipping: write short bullet notes (conditions, session focus). Do not embed secrets or private repo URLs.
+For each `prose_notes` session after Practice clipping: write short bullet notes. Do not embed secrets or private repo URLs.
 
-## Agentic: review queue
+## Agentic: review queues
 
-Open `review-queue.json`. For each item **one at a time**, ask the owner what to do (import / ignore / guide-only). Prefer the Photos deep link; do not dump full-resolution local copies into chat.
+Open `review-practice.json` / `review-guide.json`. For each item **one at a time**, ask the owner. Prefer the Photos deep link.
 
 ## Practice handoff
 
-The scripted layer wraps the installed `practice-import` CLI (`--name --date --tags --location --activity --dry-run --json`). Default binary: `~/.local/share/climbing-import/practice-app/tools/practice-import/bin/practice-import` (`CLIMBING_IMPORT_PRACTICE_BIN`). Overnight runs load Infisical Keychain items (`CLIMBING_IMPORT_KEYCHAIN_SERVICE`, default `climbing-import`) into the child env only; `practice-import` pulls `PRACTICE_MCP_WRITE_KEY` from Infisical. Never write/echo/log secrets. Practice gets **video720** proxies; delete them after clipping. Optional `CLIMBING_IMPORT_NODE_BIN` prepends a Node bin dir to `PATH`.
+Wraps `practice-import` (`CLIMBING_IMPORT_PRACTICE_BIN`). Overnight loads Infisical Keychain items into the child env only. Practice gets **video720** proxies; delete after clipping. Only exit **0** completes a session.
+
+## Guide handoff
+
+`ManifestGuideSink` appends JSONL (`uuid`, `kind`, `date`, `place_name`, `preview_path`) then deletes the JPEG. A real Guide upload adapter replaces the sink later.
 
 ## Hard rules
 
 - No secrets in the repo or chat logs.
 - No personal real place coordinates committed.
 - No employer/company brand words.
-- Private notes / conditions CSV destinations stay outside this public repo.
+- Private notes destinations stay outside this public repo.

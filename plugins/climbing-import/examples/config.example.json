@@ -1,13 +1,21 @@
 {
-  "excluded_albums": ["Rigs"],
+  "practice": {
+    "excluded_albums": ["Rigs", "Projects"],
+    "live_practice": false
+  },
+  "guide": {
+    "excluded_albums": ["Rigs"]
+  },
   "practice_album": "Practice",
   "sessions_album": "Sessions",
   "sends_album": "Sends",
   "board_album": "Board",
-  "live_practice": false,
   "conditions_window_min": 45,
   "confident_video_bytes": 10000000,
   "tiny_video_bytes": 3000000,
   "tiny_video_seconds": 2,
-  "_comment_projects": "Owner decision: add \"Projects\" to excluded_albums to treat it like Rigs."
+  "write_conditions_csv": false,
+  "guide_image_max_px": 1000,
+  "_comment_projects": "Default: Projects excluded from practice, included in guide. Owner confirms whether to keep that split.",
+  "_comment_csv": "Conditions CSV is off by default — Coach reads conditions from Guide. Set write_conditions_csv true only for local export."
 }

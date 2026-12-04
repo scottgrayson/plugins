@@ -2,8 +2,11 @@
 
 ## 0.1.0
 
-- Initial **climbing-import** plugin after a real Mac dry run (517 items / 30 days).
-- osxphotos field mapping (`original_filename`, `original_filesize`, `imported_by`, `fingerprint`); fingerprint + trim dedupe; place-fill uses full neighbor pool.
-- Practice handoff wired (video720 paths, delete after); only exit 0 completes sessions; Osascript album backend on Darwin; incremental `--added-after` / `--added-in-last` query.
-- Classification: outdoor confident videos, mixed/tiny review rules, meter timing+place + OCR pre-filter, Practice-album skip, configurable `excluded_albums` / mixed `counts_as_climbing`.
-- Keychain Infisical → practice-import child; launchd 03:00 + PATH/`NODE_BIN`; unit tests (Node 22+).
+- Split into **two overnight jobs** sharing scan/dedupe/place-fill/clusters:
+  - `climbing-import practice` — session videos → Practice + Sessions album (own state/lock/plist 03:00)
+  - `climbing-import guide` — guide + conditions photos → Guide manifest sink (own state/lock/plist 03:15)
+- Guide previews via PhotoKit **`image --max`** only (never originals); manifest JSONL until Guide API adapter.
+- Conditions CSV **off by default** (Coach reads Guide); dew-point + conditions-row remain as library helpers.
+- Config: per-job `excluded_albums` — Practice defaults Rigs+Projects; Guide defaults Rigs (Projects included until owner confirms).
+- Mac dry-run fixes: osxphotos field mapping, Practice video720 handoff, exit-0-only complete, Osascript albums, incremental query, fingerprint/trim dedupe, outdoor meters + OCR pre-filter, PATH/`NODE_BIN`.
+- Unit tests (Node 22+).
