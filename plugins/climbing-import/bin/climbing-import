@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# climbing-import CLI wrapper (Node 22+).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="$ROOT/dist/lib/cli.js"
+
+if [[ ! -f "$CLI" ]]; then
+  if command -v npm >/dev/null 2>&1; then
+    (cd "$ROOT" && npm install --no-fund --no-audit >/dev/null && npm run build >/dev/null)
+  else
+    echo "climbing-import: missing dist/ and npm; run: cd $ROOT && npm install && npm run build" >&2
+    exit 1
+  fi
+fi
+
+exec node "$CLI" "$@"

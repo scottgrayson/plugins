@@ -8,3 +8,10 @@ __pycache__/
 examples/preview/greeting.txt
 
 dev/.bin/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+# Compiled climbing-import helpers (sources are *.swift)
+plugins/climbing-import/helpers/photokit-fetch
+plugins/climbing-import/helpers/ocr-vision

@@ -1,0 +1,35 @@
+{
+  "places": [
+    {
+      "name": "Example Crag North",
+      "lat": 40.0,
+      "lon": -75.0,
+      "radius_m": 800,
+      "kind": "outdoor"
+    },
+    {
+      "name": "Example Board Room",
+      "lat": 40.01,
+      "lon": -75.02,
+      "radius_m": 120,
+      "kind": "indoor"
+    },
+    {
+      "name": "Example Mixed Campus",
+      "lat": 40.02,
+      "lon": -75.03,
+      "radius_m": 600,
+      "kind": "mixed",
+      "counts_as_climbing": false
+    },
+    {
+      "name": "Example Mixed Gym Annex",
+      "lat": 40.03,
+      "lon": -75.04,
+      "radius_m": 200,
+      "kind": "mixed",
+      "counts_as_climbing": true
+    }
+  ],
+  "_comment": "Fake coordinates only. For mixed places, set counts_as_climbing true only when the owner treats that venue as climbing for Practice."
+}

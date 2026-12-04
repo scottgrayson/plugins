@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Practice job template — install with scripts/install.sh --practice.
+
+  StartCalendarInterval (03:00 local): if the Mac is asleep at 03:00, launchd
+  fires the job on wake. Do NOT use RunAtLoad loops.
+
+  Photos: temporary LaunchAgent while logged in read Photos fine (photokit-fetch
+  exit 0). Sleep/lock overnight at 03:00 is still unproven — watch the first fire.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.scottgrayson.climbing-import-practice</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__CLIMBING_IMPORT_ROOT__/scripts/run-overnight.sh</string>
+    <string>practice</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__CLIMBING_IMPORT_ROOT__</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/climbing-import/practice-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/climbing-import/practice-stderr.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.nvm/versions/node/v23.11.0/bin:__HOME__/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>CLIMBING_IMPORT_KEYCHAIN_SERVICE</key>
+    <string>climbing-import</string>
+    <key>CLIMBING_IMPORT_NODE_BIN</key>
+    <string>__HOME__/.nvm/versions/node/v23.11.0/bin</string>
+    <key>CLIMBING_IMPORT_PRACTICE_BIN</key>
+    <string>__HOME__/.local/share/climbing-import/practice-app/tools/practice-import/bin/practice-import</string>
+    <key>CLIMBING_IMPORT_ADDED_IN_LAST</key>
+    <string>2d</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>

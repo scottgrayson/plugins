@@ -653,6 +653,62 @@ if [[ "$WITH_E2E" -eq 1 ]]; then
   fi
 fi
 
+# climbing-import (Node 22+ TypeScript unit tests)
+echo
+echo "== climbing-import =="
+CI_PLUGIN="$ROOT/plugins/climbing-import"
+if ! command -v node >/dev/null 2>&1; then
+  echo "FAIL climbing-import: node not installed"
+  FAIL=$((FAIL + 1))
+else
+  NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+  if [[ "$NODE_MAJOR" -lt 22 ]]; then
+    echo "FAIL climbing-import: need Node 22+, got $(node -v)"
+    FAIL=$((FAIL + 1))
+  else
+    pushd "$CI_PLUGIN" >/dev/null
+    if npm install --no-fund --no-audit >/dev/null 2>"$TMP/ci-npm.err" \
+      && npm test >"$TMP/ci-test.out" 2>&1; then
+      echo "PASS climbing-import unit tests"
+      PASS=$((PASS + 1))
+      # Count node:test pass lines for visibility
+      CI_PASS_LINES="$(grep -cE '^[[:space:]]*✔|^ok ' "$TMP/ci-test.out" 2>/dev/null || true)"
+      echo "  node:test ok markers≈${CI_PASS_LINES:-0}"
+    else
+      echo "FAIL climbing-import unit tests"
+      tail -40 "$TMP/ci-test.out" 2>/dev/null || true
+      tail -20 "$TMP/ci-npm.err" 2>/dev/null || true
+      FAIL=$((FAIL + 1))
+    fi
+    popd >/dev/null
+  fi
+fi
+
+# climbing-import brand/layout smoke
+if [[ -f "$CI_PLUGIN/.cursor-plugin/plugin.json" && -f "$CI_PLUGIN/.claude-plugin/plugin.json" \
+  && -f "$CI_PLUGIN/skills/climbing-import/SKILL.md" && -f "$CI_PLUGIN/README.md" \
+  && -f "$CI_PLUGIN/launchd/com.scottgrayson.climbing-import-practice.plist" \
+  && -f "$CI_PLUGIN/launchd/com.scottgrayson.climbing-import-guide.plist" ]]; then
+  echo "PASS climbing-import plugin layout files present"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL climbing-import missing plugin layout files"
+  FAIL=$((FAIL + 1))
+fi
+if rg -n 'osxphotos export --download-missing' "$CI_PLUGIN" >/dev/null 2>&1; then
+  # Allowed only as a prohibition mention, not as an invoked command without negation context.
+  if rg -n 'osxphotos export --download-missing' "$CI_PLUGIN" | rg -v 'Never|never|Do NOT|do not|UNTESTED|hung|prohibition'; then
+    echo "FAIL climbing-import invokes osxphotos export --download-missing"
+    FAIL=$((FAIL + 1))
+  else
+    echo "PASS climbing-import does not invoke download-missing"
+    PASS=$((PASS + 1))
+  fi
+else
+  echo "PASS climbing-import does not mention download-missing"
+  PASS=$((PASS + 1))
+fi
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [[ "$FAIL" -eq 0 ]]
