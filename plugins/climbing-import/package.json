@@ -1,0 +1,35 @@
+{
+  "name": "climbing-import",
+  "version": "0.1.0",
+  "description": "Overnight climbing media import from Apple Photos metadata into Practice + conditions notes",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Scott Grayson",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "bin": {
+    "climbing-import": "./bin/climbing-import"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "examples",
+    "launchd",
+    "scripts",
+    "helpers",
+    "skills",
+    "README.md",
+    "CHANGELOG.md",
+    "plugin.json"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}

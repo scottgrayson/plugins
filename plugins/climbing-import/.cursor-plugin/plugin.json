@@ -1,0 +1,17 @@
+{
+  "name": "climbing-import",
+  "version": "0.1.0",
+  "description": "Overnight climbing media import from Apple Photos metadata into Practice + conditions notes (scripted pipeline; agentic meter/notes).",
+  "author": {
+    "name": "Scott Grayson"
+  },
+  "license": "MIT",
+  "keywords": [
+    "climbing",
+    "photos",
+    "practice",
+    "launchd",
+    "osxphotos"
+  ],
+  "skills": "./skills/"
+}

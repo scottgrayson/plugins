@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, it } from "node:test";
+import { groupSessions } from "../src/sessions.js";
+import { classifyItems } from "../src/classify.js";
+import { matchAllClusters, loadPlaces, resolveEnvironment } from "../src/clusters.js";
+import { applyPlaceFills, fillMissingPlaces } from "../src/place-fill.js";
+import { loadMetadataJson } from "../src/metadata.js";
+import {
+  appendConditionsCsv,
+  buildConditionsRow,
+  CONDITIONS_HEADER,
+} from "../src/conditions-csv.js";
+import {
+  filterNewUuids,
+  loadState,
+  markProcessed,
+  saveState,
+} from "../src/state.js";
+import {
+  buildPracticeArgv,
+  redactSecrets,
+  sessionToPracticeArgs,
+} from "../src/practice.js";
+import { buildReviewQueue, photosDeepLink } from "../src/review.js";
+import { MemoryAlbumBackend, sessionsAlbumCandidates } from "../src/albums.js";
+import { resolveConfig, runPipeline } from "../src/pipeline.js";
+import { StubFetchBackend } from "../src/fetch/stub.js";
+import { buildHelperArgv, PhotoKitFetchBackend } from "../src/fetch/photokit.js";
+import { checkConditionsReading, dewPointC, round1 } from "../src/dewpoint.js";
+import type { PhotoItem } from "../src/types.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = HERE.includes("/dist/test")
+  ? join(HERE, "..", "..")
+  : join(HERE, "..");
+const FIXTURE = join(PLUGIN_ROOT, "test", "fixtures", "photos-basic.json");
+const PLACES = join(PLUGIN_ROOT, "examples", "places.example.json");
+
+describe("sessions + state + csv + practice + albums", () => {
+  const items = loadMetadataJson(FIXTURE);
+  const filled = applyPlaceFills(items, fillMissingPlaces(items));
+  const places = loadPlaces(PLACES);
+  const matches = matchAllClusters(filled, places);
+  const classifications = classifyItems(filled, matches);
+  const sessions = groupSessions(filled, classifications, matches);
+
+  it("groups sessions by date + place", () => {
+    assert.ok(sessions.length >= 1);
+    const s = sessions.find((x) => x.location === "Example Crag North");
+    assert.ok(s);
+    assert.ok(s!.item_uuids.includes("vid-sends-1"));
+    assert.match(s!.name, /Example Crag North/);
+  });
+
+  it("state filters processed uuids", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-state-"));
+    const path = join(dir, "state.json");
+    let state = loadState(path);
+    assert.deepEqual(filterNewUuids(["a", "b"], state), ["a", "b"]);
+    state = markProcessed(state, ["a"]);
+    saveState(path, state);
+    const reloaded = loadState(path);
+    assert.deepEqual(filterNewUuids(["a", "b"], reloaded), ["b"]);
+  });
+
+  it("conditions csv append is idempotent on uuid", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-csv-"));
+    const path = join(dir, "conditions.csv");
+    const computed = round1(dewPointC(20.6, 36));
+    const check = checkConditionsReading({
+      air_c: 20.6,
+      rh: 36,
+      dew_c: computed,
+    });
+    const row = buildConditionsRow({
+      isoTimestamp: "2024-06-01T14:10:00-04:00",
+      place: "Example Crag North",
+      air_c: 20.6,
+      rh: 36,
+      dew_c: computed,
+      rock_c: 18,
+      source_uuid: "photo-no-gps",
+      check: check.result,
+    });
+    const first = appendConditionsCsv(path, [row]);
+    const second = appendConditionsCsv(path, [row]);
+    assert.equal(first.written, 1);
+    assert.equal(second.written, 0);
+    assert.equal(second.skipped, 1);
+    const body = readFileSync(path, "utf8");
+    assert.ok(body.startsWith(CONDITIONS_HEADER));
+    assert.ok(body.includes("photo-no-gps"));
+    assert.ok(body.includes("time_et"));
+  });
+
+  it("practice argv + secret redaction", () => {
+    const session = sessions[0];
+    const args = sessionToPracticeArgs(session, ["/tmp/x.mov"], true);
+    const argv = buildPracticeArgv(args);
+    assert.ok(argv.includes("--dry-run"));
+    assert.ok(argv.includes("--json"));
+    assert.ok(argv.includes("--name"));
+    const env = { PRACTICE_MCP_WRITE_KEY: "super-secret-value" };
+    const red = redactSecrets(`key=super-secret-value PRACTICE_MCP_WRITE_KEY=super-secret-value`, env);
+    assert.ok(!red.includes("super-secret-value"));
+    assert.ok(red.includes("[REDACTED]"));
+  });
+
+  it("review queue uses photos deep link", () => {
+    const review = buildReviewQueue(filled, classifications);
+    assert.ok(review.some((r) => r.uuid === "screen-rec"));
+    assert.equal(photosDeepLink("abc"), "photos://show?uuid=abc");
+    assert.ok(review.every((r) => r.photos_ref.startsWith("photos://")));
+  });
+
+  it("Sessions album add is idempotent", async () => {
+    const backend = new MemoryAlbumBackend();
+    const uuids = sessionsAlbumCandidates(classifications);
+    const first = await backend.addToAlbum("Sessions", uuids);
+    const second = await backend.addToAlbum("Sessions", uuids);
+    assert.ok(first.some((r) => r.added));
+    assert.ok(second.every((r) => r.skipped));
+  });
+
+  it("mixed cluster environment from Board album / labels", () => {
+    const mixed = places.find((p) => p.kind === "mixed")!;
+    const boardItem: PhotoItem = {
+      uuid: "board",
+      filename: "IMG_1.HEIC",
+      date: "2024-06-01T12:00:00Z",
+      latitude: mixed.lat,
+      longitude: mixed.lon,
+      albums: ["Board"],
+      labels: [],
+      is_screenshot: false,
+      is_screen_recording: false,
+    };
+    assert.equal(resolveEnvironment(boardItem, mixed, "Board"), "indoor");
+    const outdoorItem: PhotoItem = {
+      ...boardItem,
+      uuid: "out",
+      albums: [],
+      labels: ["Rock Climbing"],
+    };
+    assert.equal(resolveEnvironment(outdoorItem, mixed, "Board"), "outdoor");
+  });
+});
+
+describe("fetch backends", () => {
+  it("stub returns null path", async () => {
+    const stub = new StubFetchBackend();
+    const r = await stub.fetchOriginal({ uuid: "x", purpose: "practice" });
+    assert.equal(r.path, null);
+    assert.equal(r.stub, true);
+  });
+
+  it("photokit dryPlan + helper argv (UNTESTED live)", async () => {
+    const backend = new PhotoKitFetchBackend({
+      dryPlan: true,
+      downloadDir: "/tmp/climbing-import-test",
+      helperBin: "/tmp/helpers/photokit-fetch.swift",
+    });
+    const r = await backend.fetchOriginal({ uuid: "u1", purpose: "meter_read" });
+    assert.equal(r.path, "/tmp/climbing-import-test/u1.original");
+    const planned = buildHelperArgv(
+      { uuid: "u1", purpose: "meter_read" },
+      "/tmp/d",
+      "/tmp/helpers/photokit-fetch.swift",
+    );
+    assert.equal(planned.bin, "swift");
+    assert.ok(planned.argv.includes("--uuid"));
+  });
+});
+
+describe("runPipeline integration (scripted)", () => {
+  it("separates scripted vs agentic work", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-pipe-"));
+    const config = resolveConfig({
+      places_path: PLACES,
+      state_path: join(dir, "state.json"),
+      conditions_csv_path: join(dir, "conditions.csv"),
+      review_queue_path: join(dir, "review.json"),
+      dry_run: true,
+    });
+    const computed = round1(dewPointC(20.6, 36));
+    const result = await runPipeline(FIXTURE, config, {
+      fetch: new StubFetchBackend(),
+      albums: new MemoryAlbumBackend(),
+      meterReadings: new Map([
+        [
+          "photo-no-gps",
+          { air_c: 20.6, rh: 36, dew_c: computed, rock_c: 18 },
+        ],
+      ]),
+      skipPractice: true,
+      skipStateWrite: true,
+    });
+    assert.ok(result.scripted.new_items > 0);
+    assert.ok(result.scripted.classifications.length > 0);
+    assert.ok(result.scripted.conditions_rows.length === 1);
+    assert.ok(result.agentic.some((a) => a.kind === "prose_notes"));
+    assert.ok(result.agentic.some((a) => a.kind === "review_ask"));
+    // Without meter reading, meter_read agentic would appear; with reading, dew is scripted.
+    assert.ok(!result.agentic.some((a) => a.uuid === "photo-no-gps" && a.kind === "meter_read"));
+    const reviewFile = JSON.parse(readFileSync(join(dir, "review.json"), "utf8"));
+    assert.ok(Array.isArray(reviewFile.items));
+  });
+
+  it("second run with state skips processed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-pipe2-"));
+    // Copy fixture to mutable path so we can rely on same uuids
+    const meta = join(dir, "meta.json");
+    writeFileSync(meta, readFileSync(FIXTURE));
+    const config = resolveConfig({
+      places_path: PLACES,
+      state_path: join(dir, "state.json"),
+      conditions_csv_path: join(dir, "conditions.csv"),
+      review_queue_path: join(dir, "review.json"),
+      dry_run: false,
+    });
+    const first = await runPipeline(meta, config, {
+      skipPractice: true,
+      albums: new MemoryAlbumBackend(),
+    });
+    assert.ok(first.scripted.new_items > 0);
+    const second = await runPipeline(meta, config, {
+      skipPractice: true,
+      albums: new MemoryAlbumBackend(),
+    });
+    assert.equal(second.scripted.new_items, 0);
+  });
+});
