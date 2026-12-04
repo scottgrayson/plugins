@@ -63,6 +63,12 @@ swiftc -O -o helpers/photokit-fetch helpers/photokit-fetch.swift
 swiftc -O -o helpers/ocr-vision helpers/ocr-vision.swift
 ```
 
-Practice → **video720**; Guide → **`image --max`**. Never originals. Compiled helpers are gitignored.
+Practice → **video720** (AVAssetExportPreset1280x720 + ~2 Mbps `fileLengthLimit`; target under ~1/5 original); Guide → **`image --max`**. Never originals. Compiled helpers are gitignored. Failed live Practice sessions **keep** 720p copies until the next success or `retained_export_max_age_days` (default 7).
 
-**Photos access:** Terminal + a temporary LaunchAgent while logged in both worked (`photokit-fetch` exit 0). Overnight sleep/lock at 03:00 is still unproven — install when ready and watch the first calendar fire.
+**Photos / Automation access (TCC):**
+
+- Only a **Terminal window Scott opened himself**, or **launchd**, gets Photos access for `photokit-fetch`. Agent-opened Terminal windows are attributed to **Grok Bot** and are denied — do not probe Photos from those.
+- Album adds need **Automation → control Photos**. `scripts/install.sh --config` runs a foreground Automation probe (approve once); unanswered prompts at 03:00 time out after ~2 minutes (`-1712`). Album failures are logged, kept as `pending_album_uuids`, and retried next run without blocking uploads.
+- Temporary LaunchAgent while logged in: `photokit-fetch` exit 0. Sleep/lock overnight at 03:00 still unproven.
+
+**Practice handoff:** `--activity` is always a detector id (default / only: `bouldering`); indoor/outdoor is a **tag**. Configurable via `practice.practice_activity`. Session videos older than `session_max_age_days` (default 30, by capture date) go to review. practice-import creates **one Practice session per video**; multi-video plugin sessions are named `Place date (i/n)`.

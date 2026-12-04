@@ -26,6 +26,13 @@ export interface ClassifyOptions {
   confidentVideoBytes?: number;
   tinyVideoBytes?: number;
   tinyVideoSeconds?: number;
+  /**
+   * Session videos older than this (capture date) → review, not Practice.
+   * Default 30. Set 0 to disable.
+   */
+  sessionMaxAgeDays?: number;
+  /** Clock for max-age checks (tests). */
+  nowMs?: number;
 }
 
 const CLIMBING_LABELS = new Set([
@@ -77,6 +84,18 @@ export function isClearlyNonBoulderStill(item: PhotoItem): boolean {
   return labels.some((l) =>
     NON_BOULDER_STILL_LABELS.some((n) => l === n || l.includes(n)),
   );
+}
+
+/** True when capture date is older than maxAgeDays (0 = disabled). */
+export function isOlderThanMaxAge(
+  isoDate: string,
+  maxAgeDays: number,
+  nowMs = Date.now(),
+): boolean {
+  if (!maxAgeDays || maxAgeDays <= 0) return false;
+  const t = Date.parse(isoDate);
+  if (!Number.isFinite(t)) return false;
+  return nowMs - t > maxAgeDays * 86_400_000;
 }
 
 function lower(xs: string[]): string[] {
@@ -270,6 +289,18 @@ function classifyOne(
 
   // --- Videos ---
   if (isVideo(item)) {
+    if (
+      isOlderThanMaxAge(item.date, opts.sessionMaxAgeDays, opts.nowMs)
+    ) {
+      return {
+        uuid: item.uuid,
+        category: "review",
+        destinations: [],
+        reasons: [
+          `capture older than ${opts.sessionMaxAgeDays}d → review (not Practice)`,
+        ],
+      };
+    }
     if (isTinyVideo(item, opts.tinyVideoBytes, opts.tinyVideoSeconds)) {
       return {
         uuid: item.uuid,
@@ -499,6 +530,10 @@ export function classifyItems(
     confidentVideoBytes: options.confidentVideoBytes ?? 10_000_000,
     tinyVideoBytes: options.tinyVideoBytes ?? 3_000_000,
     tinyVideoSeconds: options.tinyVideoSeconds ?? 2,
+    // Default 0 here so unit fixtures aren't date-sensitive; pipeline passes
+    // config.session_max_age_days (default 30) via scan.ts.
+    sessionMaxAgeDays: options.sessionMaxAgeDays ?? 0,
+    nowMs: options.nowMs ?? Date.now(),
   };
 
   const matchByUuid = new Map(matches.map((m) => [m.uuid, m]));

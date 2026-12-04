@@ -187,6 +187,18 @@ export interface PipelineConfig {
   dry_run: boolean;
   /** When true and not dry_run, invoke practice-import for real (needs Infisical env). */
   live_practice: boolean;
+  /**
+   * practice-import --activity (detector id). Default "bouldering".
+   * Indoor/outdoor is a tag, not the activity value.
+   */
+  practice_activity: string;
+  /**
+   * Session videos older than this many days (by capture date) go to review
+   * instead of Practice. Default 30.
+   */
+  session_max_age_days: number;
+  /** Keep failed-session 720p proxies this many days before deleting. Default 7. */
+  retained_export_max_age_days: number;
   job: ImportJob;
 }
 
@@ -218,6 +230,9 @@ export const DEFAULT_PIPELINE_CONFIG: Omit<
   rock_temp_max_c: 60,
   dry_run: false,
   live_practice: false,
+  practice_activity: "bouldering",
+  session_max_age_days: 30,
+  retained_export_max_age_days: 7,
   write_conditions_csv: false,
   guide_image_max_px: 1000,
   job: "practice",

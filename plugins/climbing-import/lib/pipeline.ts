@@ -9,7 +9,13 @@
  * write. Practice still plans video paths for handoff inspection.
  */
 
-import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmdirSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -34,18 +40,27 @@ import {
   resolvePracticeBin,
   runPracticeImport,
   sessionToPracticeArgs,
+  type PracticeImportSummary,
 } from "./practice.js";
 import { buildReviewQueue, writeReviewQueue } from "./review.js";
 import { prepareJobScan } from "./scan.js";
 import { groupSessions } from "./sessions.js";
 import {
+  clearPendingAlbumUuids,
+  clearRetainedExports,
   computeQueryCursor,
+  expireRetainedExports,
   fingerprintsForUuids,
   isSessionCompleted,
   markProcessed,
   markSessionsCompleted,
+  mergePendingAlbumUuids,
+  recordPracticeHandoff,
   saveState,
+  upsertRetainedExports,
   uuidsToMarkProcessed,
+  type PracticeHandoffRecord,
+  type RetainedExport,
 } from "./state.js";
 import {
   DryRunAlbumBackend,
@@ -108,11 +123,17 @@ export interface PracticePipelineResult {
       detail: string;
       video_paths: string[];
       planned: boolean;
+      practice_session_ids?: string[];
+      clip_counts?: number[];
+      summary?: PracticeImportSummary | null;
     }[];
     downloads_planned: string[];
     query_cursor: QueryCursorResult;
     /** Where the review queue was written (null if skipped). */
     review_path: string | null;
+    pending_album_uuids: string[];
+    album_errors: string[];
+    retained_exports: RetainedExport[];
   };
   agentic: AgenticWorkItem[];
 }
@@ -338,11 +359,31 @@ export async function runPracticePipeline(
     process.env.CLIMBING_IMPORT_DOWNLOAD_DIR ??
     join("/tmp", "climbing-import-downloads");
 
+  // Expire stale retained 720p copies first (failed prior runs).
+  if (!dry) {
+    const expired = expireRetainedExports(
+      state,
+      cfg.retained_export_max_age_days,
+    );
+    state = expired.state;
+    for (const e of expired.expired) {
+      await fetchBackend.deleteOriginal(e.path);
+    }
+  }
+
+  const retainedByUuid = new Map(
+    state.retained_exports.map((e) => [e.uuid, e]),
+  );
   const fetchedPaths = new Map<string, string>();
   const downloads_planned: string[] = [];
   for (const c of classifications) {
     if (!needsPracticeFetch(c)) continue;
     downloads_planned.push(c.uuid);
+    const retained = retainedByUuid.get(c.uuid);
+    if (retained && existsSync(retained.path)) {
+      fetchedPaths.set(c.uuid, retained.path);
+      continue;
+    }
     const purpose = c.needs_mid_frame ? "mid_frame" : "practice";
     const result = await fetchBackend.fetchOriginal({ uuid: c.uuid, purpose });
     if (result.path) {
@@ -384,13 +425,75 @@ export async function runPracticePipeline(
   );
   maybeWriteReviewQueue(reviewPath, review);
 
-  // Session videos only (meters confirmed in Guide job).
-  const albumUuids = sessionsAlbumCandidates(classifications, []);
-  const album_ensured = await albumBackend.ensureAlbum(cfg.sessions_album);
-  const album_adds = await albumBackend.addToAlbum(
-    cfg.sessions_album,
-    albumUuids,
-  );
+  // Albums: never abort the run on Automation timeout / busy Photos.
+  // Retry pending adds from prior runs, then this batch.
+  const album_errors: string[] = [];
+  const albumCandidateUuids = [
+    ...new Set([
+      ...state.pending_album_uuids,
+      ...sessionsAlbumCandidates(classifications, []),
+    ]),
+  ];
+  let album_ensured: EnsureAlbumResult = {
+    name: cfg.sessions_album,
+    created: false,
+    existed: false,
+    ok: true,
+  };
+  let album_adds: AlbumAddResult[] = [];
+  try {
+    album_ensured = await albumBackend.ensureAlbum(cfg.sessions_album);
+    if (album_ensured.ok === false) {
+      album_errors.push(
+        `ensureAlbum: ${album_ensured.detail ?? "failed"}`,
+      );
+      album_adds = albumCandidateUuids.map((uuid) => ({
+        uuid,
+        added: false,
+        skipped: false,
+        detail: album_ensured.detail ?? "ensure failed",
+      }));
+    } else {
+      album_adds = await albumBackend.addToAlbum(
+        cfg.sessions_album,
+        albumCandidateUuids,
+      );
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    album_errors.push(`album: ${detail}`);
+    album_ensured = {
+      name: cfg.sessions_album,
+      created: false,
+      existed: false,
+      ok: false,
+      detail,
+    };
+    album_adds = albumCandidateUuids.map((uuid) => ({
+      uuid,
+      added: false,
+      skipped: false,
+      detail,
+    }));
+  }
+
+  const albumOkUuids = album_adds
+    .filter((a) => a.added || a.skipped)
+    .map((a) => a.uuid);
+  const albumFailUuids = album_adds
+    .filter((a) => !a.added && !a.skipped)
+    .map((a) => a.uuid);
+  for (const a of album_adds) {
+    if (!a.added && !a.skipped) {
+      album_errors.push(`${a.uuid}: ${a.detail}`);
+    }
+  }
+  if (!dry) {
+    state = clearPendingAlbumUuids(state, albumOkUuids);
+    if (albumFailUuids.length) {
+      state = mergePendingAlbumUuids(state, albumFailUuids);
+    }
+  }
 
   const practice_results: PracticePipelineResult["scripted"]["practice_results"] =
     [];
@@ -400,6 +503,7 @@ export async function runPracticePipeline(
     process.env.CLIMBING_IMPORT_PRACTICE_BIN,
   );
   const live = cfg.live_practice && !dry;
+  const retainNow = new Date().toISOString();
 
   if (!overrides.skipPractice) {
     for (const session of sessions) {
@@ -407,12 +511,12 @@ export async function runPracticePipeline(
         sessions_skipped.push(session.id);
         continue;
       }
-      const videoPaths = session.item_uuids
-        .filter(
-          (u) =>
-            classifications.find((c) => c.uuid === u)?.category ===
-            "session_video",
-        )
+      const videoUuids = session.item_uuids.filter(
+        (u) =>
+          classifications.find((c) => c.uuid === u)?.category ===
+          "session_video",
+      );
+      const videoPaths = videoUuids
         .map((u) => fetchedPaths.get(u))
         .filter((p): p is string => Boolean(p));
 
@@ -428,37 +532,91 @@ export async function runPracticePipeline(
         continue;
       }
 
-      const args = sessionToPracticeArgs(session, videoPaths, !live);
+      // One CLI call with all videos → practice-import names them "Place date (i/n)".
+      // practice-import cannot put several videos in one Practice session (app change).
+      const args = sessionToPracticeArgs(
+        session,
+        videoPaths,
+        !live,
+        cfg.practice_activity,
+      );
       const result = await runPracticeImport({
         ...args,
         dryRun: !live,
         bin: practiceBin,
       });
 
+      const summary = result.summary;
+      const practice_session_ids =
+        summary?.sessions.map((s) => s.session_id).filter((id): id is string => Boolean(id)) ??
+        [];
+      const clip_counts = summary?.sessions.map((s) => s.clip_count) ?? [];
+      const names = summary?.sessions.map((s) => s.name) ?? [];
+
       // Live: only exit 0 completes. Dry-run: never complete (retry on live).
       const treatComplete = live && result.exitCode === 0;
+      const detail = treatComplete
+        ? `practice-import ok sessions=${practice_session_ids.length || videoPaths.length} clips=${clip_counts.reduce((a, b) => a + b, 0)}`
+        : dry
+          ? `dry-run plan paths=${videoPaths.length} name=${args.name} activity=${args.activity} tags=${args.tags.join(",")}`
+          : redactLen(
+              result.stderr ||
+                `practice-import failed (exit ${String(result.exitCode)})`,
+            );
+
       practice_results.push({
         session_id: session.id,
         ok: result.exitCode === 0,
-        detail: treatComplete
-          ? "practice-import ok"
-          : dry
-            ? `dry-run plan paths=${videoPaths.length} exit=${String(result.exitCode)}`
-            : redactLen(
-                result.stderr ||
-                  `practice-import failed (exit ${String(result.exitCode)})`,
-              ),
+        detail,
         video_paths: videoPaths,
         planned: dry,
+        practice_session_ids,
+        clip_counts,
+        summary,
       });
+
+      if (!dry) {
+        const handoff: PracticeHandoffRecord = {
+          plugin_session_id: session.id,
+          at: retainNow,
+          practice_session_ids,
+          clip_counts,
+          names,
+          ok: Boolean(treatComplete),
+          detail,
+        };
+        state = recordPracticeHandoff(state, handoff);
+        // Always echo a compact line into the run log (stdout JSON includes this too).
+        console.error(
+          JSON.stringify({
+            practice_handoff: handoff,
+          }),
+        );
+      }
+
       if (treatComplete) {
         sessions_completed.push(session.id);
+        state = clearRetainedExports(state, videoUuids);
         for (const p of videoPaths) {
           await fetchBackend.deleteOriginal(p);
           for (const [u, path] of fetchedPaths) {
             if (path === p) fetchedPaths.delete(u);
           }
         }
+      } else if (live) {
+        // Keep 720p copies for retry — do not re-export next run.
+        const keep: RetainedExport[] = [];
+        for (const u of videoUuids) {
+          const path = fetchedPaths.get(u);
+          if (!path) continue;
+          keep.push({
+            uuid: u,
+            path,
+            plugin_session_id: session.id,
+            created_at: retainNow,
+          });
+        }
+        if (keep.length) state = upsertRetainedExports(state, keep);
       }
     }
   }
@@ -469,6 +627,15 @@ export async function runPracticePipeline(
     if (sessions_completed.includes(session.id)) continue;
     for (const u of session.item_uuids) {
       const item = filledNew.find((i) => i.uuid === u);
+      if (item) pendingDates.push(item.date);
+    }
+  }
+  // Pending album work should also keep the query cursor from jumping past items.
+  if (state.pending_album_uuids.length && !dry) {
+    for (const u of state.pending_album_uuids) {
+      const item =
+        filledNew.find((i) => i.uuid === u) ??
+        scan.allItemsRaw.find((i) => i.uuid === u);
       if (item) pendingDates.push(item.date);
     }
   }
@@ -506,8 +673,11 @@ export async function runPracticePipeline(
 
   writeQueryCursor(overrides.queryCursorPath, query_cursor);
 
+  // Delete only mid-frame / non-retained leftovers. Failed live sessions keep 720p.
+  const retainedPaths = new Set(state.retained_exports.map((e) => e.path));
   for (const [, path] of [...fetchedPaths]) {
-    if (dry) continue; // planned paths may not exist
+    if (dry) continue;
+    if (retainedPaths.has(path)) continue;
     await fetchBackend.deleteOriginal(path);
   }
 
@@ -531,6 +701,9 @@ export async function runPracticePipeline(
       downloads_planned,
       query_cursor,
       review_path: reviewPath,
+      pending_album_uuids: dry ? [] : [...state.pending_album_uuids],
+      album_errors,
+      retained_exports: dry ? [] : [...state.retained_exports],
     },
     agentic,
   };

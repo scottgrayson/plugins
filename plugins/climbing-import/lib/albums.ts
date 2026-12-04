@@ -19,6 +19,9 @@ export interface EnsureAlbumResult {
   name: string;
   created: boolean;
   existed: boolean;
+  /** False when Photos/Automation failed (timeout, denied). */
+  ok?: boolean;
+  detail?: string;
 }
 
 export interface AlbumBackend {
@@ -30,7 +33,7 @@ export interface AlbumBackend {
 /** Dry-run: never mutates Photos; reports would-add only. */
 export class DryRunAlbumBackend implements AlbumBackend {
   async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
-    return { name: album, created: false, existed: false };
+    return { name: album, created: false, existed: false, ok: true };
   }
 
   async listAlbumUuids(_album: string): Promise<Set<string>> {
@@ -56,10 +59,10 @@ export class MemoryAlbumBackend implements AlbumBackend {
 
   async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
     if (this.albums.has(album)) {
-      return { name: album, created: false, existed: true };
+      return { name: album, created: false, existed: true, ok: true };
     }
     this.albums.set(album, new Set());
-    return { name: album, created: true, existed: false };
+    return { name: album, created: true, existed: false, ok: true };
   }
 
   async listAlbumUuids(album: string): Promise<Set<string>> {
@@ -97,7 +100,7 @@ export class OsascriptAlbumBackend implements AlbumBackend {
 
   async ensureAlbum(album: string): Promise<EnsureAlbumResult> {
     if (this.dryPlan) {
-      return { name: album, created: true, existed: false };
+      return { name: album, created: true, existed: false, ok: true };
     }
     const out = await runCapture("osascript", [
       this.helperPath,
@@ -105,12 +108,22 @@ export class OsascriptAlbumBackend implements AlbumBackend {
       album,
     ]);
     if (!out.ok) {
-      throw new Error(
-        `ensure album '${album}' failed: ${out.stderr || `exit ${out.code}`}`,
-      );
+      // Never throw — AppleEvent timeout (-1712) or busy Photos must not stop uploads.
+      return {
+        name: album,
+        created: false,
+        existed: false,
+        ok: false,
+        detail: out.stderr || `exit ${out.code}`,
+      };
     }
     const created = /created/i.test(out.stdout);
-    return { name: album, created, existed: !created };
+    return {
+      name: album,
+      created,
+      existed: !created,
+      ok: true,
+    };
   }
 
   async listAlbumUuids(album: string): Promise<Set<string>> {
@@ -131,8 +144,26 @@ export class OsascriptAlbumBackend implements AlbumBackend {
   }
 
   async addToAlbum(album: string, uuids: string[]): Promise<AlbumAddResult[]> {
-    await this.ensureAlbum(album);
-    const existing = await this.listAlbumUuids(album);
+    const ensured = await this.ensureAlbum(album);
+    if (ensured.ok === false) {
+      return uuids.map((uuid) => ({
+        uuid,
+        added: false,
+        skipped: false,
+        detail: `album ensure failed: ${ensured.detail ?? "unknown"}`,
+      }));
+    }
+    let existing: Set<string>;
+    try {
+      existing = await this.listAlbumUuids(album);
+    } catch (err) {
+      return uuids.map((uuid) => ({
+        uuid,
+        added: false,
+        skipped: false,
+        detail: `album list failed: ${err instanceof Error ? err.message : String(err)}`,
+      }));
+    }
     const results: AlbumAddResult[] = [];
     for (const uuid of uuids) {
       if (existing.has(uuid)) {

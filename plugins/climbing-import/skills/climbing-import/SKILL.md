@@ -76,7 +76,7 @@ Open `review-practice.json` / `review-guide.json`. For each item **one at a time
 
 ## Practice handoff
 
-Wraps `practice-import` (`CLIMBING_IMPORT_PRACTICE_BIN`). Overnight loads Infisical Keychain items into the child env only. Practice gets **video720** proxies; delete after clipping. Only exit **0** completes a session.
+Wraps `practice-import` (`CLIMBING_IMPORT_PRACTICE_BIN`). Overnight loads Infisical Keychain items into the child env only. Practice gets **video720** proxies; delete after a **successful** handoff (failed live runs keep proxies for retry). `--activity` is `bouldering` (configurable); indoor/outdoor is a tag. Multi-video plugin sessions become Practice sessions named `Place date (i/n)` — practice-import cannot merge videos into one session. Only exit **0** completes a session. Album Automation failures leave `pending_album_uuids` and do not stop uploads.
 
 ## Guide handoff
 

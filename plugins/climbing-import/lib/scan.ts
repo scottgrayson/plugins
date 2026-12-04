@@ -109,6 +109,7 @@ export function jobScanFromShared(
     confidentVideoBytes: config.confident_video_bytes,
     tinyVideoBytes: config.tiny_video_bytes,
     tinyVideoSeconds: config.tiny_video_seconds,
+    sessionMaxAgeDays: config.session_max_age_days,
     ...classifyOpts,
   });
 

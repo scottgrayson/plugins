@@ -48,12 +48,35 @@ case "image":
     do { try jpg.write(to: outURL) } catch { failure = error.localizedDescription }
   }
 case "video720":
+  // Target ~1/5 of typical phone originals: 1280x720 H.264/HEVC with a bitrate cap.
+  // Plain AVAssetExportPreset1280x720 alone can still emit huge files (hundreds of MB).
   guard asset.mediaType == .video else { die("not a video") }
   let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = true; o.deliveryMode = .mediumQualityFormat
-  PHImageManager.default().requestExportSession(forVideo: asset, options: o, exportPreset: AVAssetExportPreset1280x720) { s, info in
+  let durationSec = max(asset.duration, 1.0)
+  // ~2 Mbps → ~15 MB/min; hard ceiling keeps day totals sane vs originals.
+  let targetBytes = Int64(durationSec * 2_000_000.0 / 8.0)
+  let preferredPresets = [
+    AVAssetExportPreset1280x720,
+    AVAssetExportPresetMediumQuality,
+    AVAssetExportPresetLowQuality,
+  ]
+  let available = Set(AVAssetExportSession.allExportPresets())
+  let preset = preferredPresets.first(where: { available.contains($0) }) ?? AVAssetExportPresetMediumQuality
+  PHImageManager.default().requestExportSession(forVideo: asset, options: o, exportPreset: preset) { s, info in
     guard let s else { failure = "no export session \(String(describing: info?[PHImageErrorKey]))"; sem.signal(); return }
-    s.outputURL = outURL; s.outputFileType = .mp4; s.shouldOptimizeForNetworkUse = true
-    s.exportAsynchronously { if s.status != .completed { failure = s.error?.localizedDescription ?? "export status \(s.status.rawValue)" }; sem.signal() }
+    s.outputURL = outURL
+    s.outputFileType = .mp4
+    s.shouldOptimizeForNetworkUse = true
+    if s.supportedFileTypes.contains(.mp4) {
+      // fileLengthLimit nudges the encoder toward a compact 720p proxy.
+      s.fileLengthLimit = max(targetBytes, 512_000)
+    }
+    s.exportAsynchronously {
+      if s.status != .completed {
+        failure = s.error?.localizedDescription ?? "export status \(s.status.rawValue)"
+      }
+      sem.signal()
+    }
   }
   sem.wait()
 default: die("bad mode \(mode)", 2)

@@ -6,7 +6,12 @@
  * PRACTICE_MCP_WRITE_KEY from Infisical itself. Secrets are never written,
  * echoed, or logged by this wrapper.
  *
- * Callers pass video720 proxies (not full originals) and delete them after clipping.
+ * Callers pass video720 proxies (not full originals) and delete them after
+ * a successful handoff (failed sessions keep proxies for retry).
+ *
+ * practice-import activity must be a known detector id (only "bouldering" today).
+ * Indoor/outdoor is a tag, not the activity. Several videos in one CLI call still
+ * become one Practice session each, named "Place date (i/n)" when --name is set.
  */
 
 import { existsSync } from "node:fs";
@@ -14,6 +19,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import type { SessionGroup } from "./types.js";
+
+/** Default / only detector practice-import ships today. */
+export const DEFAULT_PRACTICE_ACTIVITY = "bouldering";
 
 export interface PracticeImportArgs {
   name: string;
@@ -37,6 +45,23 @@ export interface PracticeImportResult {
   /** stderr with secret-looking values redacted. */
   stderr: string;
   dryRun: boolean;
+  /** Parsed --json summary when present. */
+  summary: PracticeImportSummary | null;
+}
+
+export interface PracticeImportSessionSummary {
+  video: string;
+  session_id: string | null;
+  name: string;
+  date: string;
+  attempts: unknown[];
+  clip_count: number;
+}
+
+export interface PracticeImportSummary {
+  sessions: PracticeImportSessionSummary[];
+  training_clips: unknown[];
+  dry_run: boolean;
 }
 
 const KEY_ENV = "PRACTICE_MCP_WRITE_KEY";
@@ -86,6 +111,36 @@ export function redactSecrets(
   return out;
 }
 
+/**
+ * Base Practice session name for a plugin session.
+ * practice-import numbers multi-video runs as "Name (i/n)" itself.
+ */
+export function practiceSessionBaseName(session: SessionGroup): string {
+  const place =
+    session.location && session.location !== "unknown"
+      ? session.location
+      : "Session";
+  return `${place} ${session.date}`;
+}
+
+/** Expected Practice UI name when practice-import splits one CLI call into n sessions. */
+export function practiceSessionDisplayName(
+  baseName: string,
+  indexZeroBased: number,
+  total: number,
+): string {
+  if (total <= 1) return baseName;
+  return `${baseName} (${indexZeroBased + 1}/${total})`;
+}
+
+export function environmentTag(
+  environment: SessionGroup["environment"],
+): string | null {
+  if (environment === "indoor") return "indoor";
+  if (environment === "outdoor") return "outdoor";
+  return null;
+}
+
 export function buildPracticeArgv(args: PracticeImportArgs): string[] {
   const argv: string[] = [];
   argv.push("--name", args.name);
@@ -105,23 +160,65 @@ export function sessionToPracticeArgs(
   session: SessionGroup,
   videoPaths: string[],
   dryRun = false,
+  activity: string = DEFAULT_PRACTICE_ACTIVITY,
 ): PracticeImportArgs {
-  const activity =
-    session.environment === "indoor"
-      ? "indoor-climbing"
-      : session.environment === "outdoor"
-        ? "outdoor-climbing"
-        : "climbing";
+  const tags = [...session.tags];
+  const envTag = environmentTag(session.environment);
+  if (envTag && !tags.includes(envTag)) tags.push(envTag);
   return {
-    name: session.name,
+    name: practiceSessionBaseName(session),
     date: session.date,
-    tags: session.tags,
+    tags: [...new Set(tags)].sort(),
     location: session.location,
-    activity,
+    activity: activity.trim() || DEFAULT_PRACTICE_ACTIVITY,
     dryRun,
     json: true,
     videoPaths,
   };
+}
+
+/** Parse practice-import --json stdout (last JSON object if mixed with logs). */
+export function parsePracticeImportSummary(
+  stdout: string,
+): PracticeImportSummary | null {
+  const raw = stdout.trim();
+  if (!raw) return null;
+  const tryParse = (s: string): PracticeImportSummary | null => {
+    try {
+      const j = JSON.parse(s) as {
+        sessions?: {
+          video?: string;
+          session_id?: string | null;
+          name?: string;
+          date?: string;
+          attempts?: unknown[];
+        }[];
+        training_clips?: unknown[];
+        dry_run?: boolean;
+      };
+      if (!Array.isArray(j.sessions)) return null;
+      return {
+        sessions: j.sessions.map((s) => ({
+          video: String(s.video ?? ""),
+          session_id: s.session_id ?? null,
+          name: String(s.name ?? ""),
+          date: String(s.date ?? ""),
+          attempts: Array.isArray(s.attempts) ? s.attempts : [],
+          clip_count: Array.isArray(s.attempts) ? s.attempts.length : 0,
+        })),
+        training_clips: Array.isArray(j.training_clips) ? j.training_clips : [],
+        dry_run: Boolean(j.dry_run),
+      };
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(raw);
+  if (direct) return direct;
+  // Fallback: last {...} block in stdout
+  const start = raw.lastIndexOf("{");
+  if (start >= 0) return tryParse(raw.slice(start));
+  return null;
 }
 
 function hasInfisicalCreds(env: NodeJS.ProcessEnv): boolean {
@@ -145,6 +242,7 @@ export function runPracticeImport(
       stdout: "",
       stderr: `${KEY_ENV} or ${INFISICAL_ID}/${INFISICAL_SECRET} required unless --dry-run`,
       dryRun,
+      summary: null,
     });
   }
 
@@ -171,15 +269,18 @@ export function runPracticeImport(
         stdout: redactSecrets(stdout, env),
         stderr: redactSecrets(`${stderr}\n${err.message}`, env),
         dryRun,
+        summary: null,
       });
     });
     child.on("close", (code) => {
+      const cleanOut = redactSecrets(stdout, env);
       resolve({
         ok: code === 0,
         exitCode: code,
-        stdout: redactSecrets(stdout, env),
+        stdout: cleanOut,
         stderr: redactSecrets(stderr, env),
         dryRun,
+        summary: parsePracticeImportSummary(cleanOut),
       });
     });
   });

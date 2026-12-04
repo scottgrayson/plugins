@@ -2,6 +2,7 @@
 
 ## 0.1.0
 
+- Live-run harden: activity=`bouldering` (+ indoor/outdoor tag); album errors non-fatal with pending retry + Automation install probe; retain failed 720p until success/max-age; tighter video720 bitrate; session max-age (30d); practice-import JSON summary in state/log; Photos TCC docs (owner Terminal / launchd only).
 - Split into **practice** and **guide** overnight jobs (shared scan/dedupe/place-fill).
 - Dry-run: no album writes, no Guide manifest, no last-success advance; Practice plans video paths.
 - Query cursor advances last-success only on live runs (pending → oldest item date).

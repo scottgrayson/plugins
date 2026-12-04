@@ -311,7 +311,7 @@ describe("guide dry-run + fingerprints + outdoor stills", () => {
     );
   });
 
-  it("state v2 migrates to v3 with fingerprints", () => {
+  it("state v2 migrates to v4 with fingerprints", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-fp-"));
     const path = join(dir, "state.json");
     writeFileSync(
@@ -324,8 +324,9 @@ describe("guide dry-run + fingerprints + outdoor stills", () => {
       }),
     );
     const state = loadState(path);
-    assert.equal(state.version, 3);
+    assert.equal(state.version, 4);
     assert.deepEqual(state.processed_fingerprints, []);
+    assert.deepEqual(state.pending_album_uuids, []);
     saveState(path, markProcessed(state, ["b"], ["fp1"]));
     const re = loadState(path);
     assert.ok(re.processed_fingerprints.includes("fp1"));

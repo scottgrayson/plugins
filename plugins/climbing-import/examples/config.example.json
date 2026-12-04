@@ -1,7 +1,9 @@
 {
   "practice": {
     "excluded_albums": ["Rigs", "Projects"],
-    "live_practice": false
+    "live_practice": false,
+    "practice_activity": "bouldering",
+    "session_max_age_days": 30
   },
   "guide": {
     "excluded_albums": ["Rigs"]
@@ -10,12 +12,15 @@
   "sessions_album": "Sessions",
   "sends_album": "Sends",
   "board_album": "Board",
+  "retained_export_max_age_days": 7,
   "conditions_window_min": 45,
   "confident_video_bytes": 10000000,
   "tiny_video_bytes": 3000000,
   "tiny_video_seconds": 2,
   "write_conditions_csv": false,
   "guide_image_max_px": 1000,
+  "_comment_activity": "practice-import only knows activity=bouldering; indoor/outdoor is a tag.",
+  "_comment_session_age": "Videos older than session_max_age_days (capture date) go to review, not Practice.",
   "_comment_projects": "Default: Projects excluded from practice, included in guide. Owner confirms whether to keep that split.",
   "_comment_csv": "Conditions CSV is off by default — Coach reads conditions from Guide. Set write_conditions_csv true only for local export."
 }

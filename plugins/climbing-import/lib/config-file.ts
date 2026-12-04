@@ -14,6 +14,9 @@ import {
 export interface JobConfigSection {
   excluded_albums?: string[];
   live_practice?: boolean;
+  /** practice-import --activity (default bouldering). */
+  practice_activity?: string;
+  session_max_age_days?: number;
 }
 
 export interface ClimbingImportConfigFile {
@@ -26,6 +29,9 @@ export interface ClimbingImportConfigFile {
   sessions_album?: string;
   practice_album?: string;
   live_practice?: boolean;
+  practice_activity?: string;
+  session_max_age_days?: number;
+  retained_export_max_age_days?: number;
   conditions_window_min?: number;
   confident_video_bytes?: number;
   tiny_video_bytes?: number;
@@ -67,6 +73,15 @@ export function applyConfigFile(
         config.live_practice)
       : false;
 
+  const practiceActivity =
+    file.practice?.practice_activity ??
+    file.practice_activity ??
+    config.practice_activity;
+  const sessionMaxAge =
+    file.practice?.session_max_age_days ??
+    file.session_max_age_days ??
+    config.session_max_age_days;
+
   return {
     ...config,
     job,
@@ -76,6 +91,10 @@ export function applyConfigFile(
     sessions_album: file.sessions_album ?? config.sessions_album,
     practice_album: file.practice_album ?? config.practice_album,
     live_practice: live,
+    practice_activity: practiceActivity,
+    session_max_age_days: sessionMaxAge,
+    retained_export_max_age_days:
+      file.retained_export_max_age_days ?? config.retained_export_max_age_days,
     conditions_window_min:
       file.conditions_window_min ?? config.conditions_window_min,
     confident_video_bytes:

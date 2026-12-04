@@ -4,22 +4,53 @@
  *
  * - processed_uuids / processed_fingerprints: finished work
  * - completed_session_ids: sessions whose Practice handoff succeeded (exit 0)
- *
- * Session video UUIDs are marked processed only after their session completes.
- * Fingerprints skip later album copies with new UUIDs.
+ * - pending_album_uuids: Sessions album adds that failed (retry next run)
+ * - practice_handoffs: practice-import JSON summaries (session ids, clip counts)
+ * - retained_exports: 720p paths kept after a failed live attempt
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+export interface PracticeHandoffRecord {
+  plugin_session_id: string;
+  at: string;
+  practice_session_ids: string[];
+  clip_counts: number[];
+  names: string[];
+  ok: boolean;
+  detail: string;
+}
+
+export interface RetainedExport {
+  uuid: string;
+  path: string;
+  plugin_session_id: string;
+  created_at: string;
+}
+
 export interface ProcessedState {
-  version: 3;
+  version: 4;
   processed_uuids: string[];
   /** Fingerprints of finished items — skips later Photos copies with new UUIDs. */
   processed_fingerprints: string[];
   /** Session ids that finished Practice handoff (exit 0 only). */
   completed_session_ids: string[];
+  /** Sessions album UUIDs that still need an add (Automation timeout, etc.). */
+  pending_album_uuids: string[];
+  /** Recent practice-import summaries for run log / resume inspection. */
+  practice_handoffs: PracticeHandoffRecord[];
+  /** 720p proxies retained after a failed live attempt until success or max age. */
+  retained_exports: RetainedExport[];
   updated_at: string;
+}
+
+interface ProcessedStateV3 {
+  version: 3;
+  processed_uuids: string[];
+  processed_fingerprints?: string[];
+  completed_session_ids?: string[];
+  updated_at?: string;
 }
 
 interface ProcessedStateV2 {
@@ -35,13 +66,41 @@ interface ProcessedStateV1 {
   updated_at?: string;
 }
 
+const MAX_HANDOFF_RECORDS = 50;
+
 export function emptyState(): ProcessedState {
   return {
-    version: 3,
+    version: 4,
     processed_uuids: [],
     processed_fingerprints: [],
     completed_session_ids: [],
+    pending_album_uuids: [],
+    practice_handoffs: [],
+    retained_exports: [],
     updated_at: new Date(0).toISOString(),
+  };
+}
+
+function normalizeV4(partial: {
+  processed_uuids: string[];
+  processed_fingerprints?: string[];
+  completed_session_ids?: string[];
+  pending_album_uuids?: string[];
+  practice_handoffs?: PracticeHandoffRecord[];
+  retained_exports?: RetainedExport[];
+  updated_at?: string;
+}): ProcessedState {
+  return {
+    version: 4,
+    processed_uuids: [...new Set(partial.processed_uuids)],
+    processed_fingerprints: [...new Set(partial.processed_fingerprints ?? [])],
+    completed_session_ids: [...new Set(partial.completed_session_ids ?? [])],
+    pending_album_uuids: [...new Set(partial.pending_album_uuids ?? [])],
+    practice_handoffs: [...(partial.practice_handoffs ?? [])].slice(
+      -MAX_HANDOFF_RECORDS,
+    ),
+    retained_exports: [...(partial.retained_exports ?? [])],
+    updated_at: partial.updated_at ?? new Date(0).toISOString(),
   };
 }
 
@@ -49,56 +108,50 @@ export function loadState(path: string): ProcessedState {
   if (!existsSync(path)) return emptyState();
   const raw = JSON.parse(readFileSync(path, "utf8")) as
     | ProcessedState
+    | ProcessedStateV3
     | ProcessedStateV2
     | ProcessedStateV1;
   if (!raw || !Array.isArray((raw as ProcessedState).processed_uuids)) {
     throw new Error(`invalid state file: ${path}`);
   }
   if (raw.version === 1) {
-    return {
-      version: 3,
-      processed_uuids: [...new Set(raw.processed_uuids)],
-      processed_fingerprints: [],
-      completed_session_ids: [],
-      updated_at: raw.updated_at ?? new Date(0).toISOString(),
-    };
+    return normalizeV4({
+      processed_uuids: raw.processed_uuids,
+      updated_at: raw.updated_at,
+    });
   }
   if (raw.version === 2) {
-    return {
-      version: 3,
-      processed_uuids: [...new Set(raw.processed_uuids)],
-      processed_fingerprints: [],
-      completed_session_ids: [
-        ...new Set(raw.completed_session_ids ?? []),
-      ],
-      updated_at: raw.updated_at ?? new Date(0).toISOString(),
-    };
+    return normalizeV4({
+      processed_uuids: raw.processed_uuids,
+      completed_session_ids: raw.completed_session_ids,
+      updated_at: raw.updated_at,
+    });
   }
-  if (raw.version !== 3) {
+  if (raw.version === 3) {
+    return normalizeV4({
+      processed_uuids: raw.processed_uuids,
+      processed_fingerprints: raw.processed_fingerprints,
+      completed_session_ids: raw.completed_session_ids,
+      updated_at: raw.updated_at,
+    });
+  }
+  if (raw.version !== 4) {
     throw new Error(`unsupported state version in ${path}`);
   }
-  return {
-    version: 3,
-    processed_uuids: [...new Set(raw.processed_uuids)],
-    processed_fingerprints: [
-      ...new Set(raw.processed_fingerprints ?? []),
-    ],
-    completed_session_ids: [
-      ...new Set(raw.completed_session_ids ?? []),
-    ],
-    updated_at: raw.updated_at ?? new Date(0).toISOString(),
-  };
+  return normalizeV4(raw);
 }
 
 export function saveState(path: string, state: ProcessedState): void {
   mkdirSync(dirname(path), { recursive: true });
-  const next: ProcessedState = {
-    version: 3,
-    processed_uuids: [...new Set(state.processed_uuids)].sort(),
-    processed_fingerprints: [...new Set(state.processed_fingerprints)].sort(),
-    completed_session_ids: [...new Set(state.completed_session_ids)].sort(),
+  const next = normalizeV4({
+    ...state,
     updated_at: new Date().toISOString(),
-  };
+  });
+  // Sorted for stable diffs
+  next.processed_uuids.sort();
+  next.processed_fingerprints.sort();
+  next.completed_session_ids.sort();
+  next.pending_album_uuids.sort();
   writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
 }
 
@@ -111,10 +164,9 @@ export function filterNewUuids(
 }
 
 /** Drop items whose uuid or fingerprint was already processed. */
-export function filterNewItems<T extends { uuid: string; fingerprint?: string | null }>(
-  items: T[],
-  state: ProcessedState,
-): T[] {
+export function filterNewItems<
+  T extends { uuid: string; fingerprint?: string | null },
+>(items: T[], state: ProcessedState): T[] {
   const seenU = new Set(state.processed_uuids);
   const seenF = new Set(state.processed_fingerprints);
   return items.filter((i) => {
@@ -130,33 +182,26 @@ export function markProcessed(
   uuids: string[],
   fingerprints: string[] = [],
 ): ProcessedState {
-  return {
-    version: 3,
-    processed_uuids: [...new Set([...state.processed_uuids, ...uuids])],
+  return normalizeV4({
+    ...state,
+    processed_uuids: [...state.processed_uuids, ...uuids],
     processed_fingerprints: [
-      ...new Set([
-        ...state.processed_fingerprints,
-        ...fingerprints.map((f) => f.trim()).filter(Boolean),
-      ]),
+      ...state.processed_fingerprints,
+      ...fingerprints.map((f) => f.trim()).filter(Boolean),
     ],
-    completed_session_ids: [...state.completed_session_ids],
     updated_at: new Date().toISOString(),
-  };
+  });
 }
 
 export function markSessionsCompleted(
   state: ProcessedState,
   sessionIds: string[],
 ): ProcessedState {
-  return {
-    version: 3,
-    processed_uuids: [...state.processed_uuids],
-    processed_fingerprints: [...state.processed_fingerprints],
-    completed_session_ids: [
-      ...new Set([...state.completed_session_ids, ...sessionIds]),
-    ],
+  return normalizeV4({
+    ...state,
+    completed_session_ids: [...state.completed_session_ids, ...sessionIds],
     updated_at: new Date().toISOString(),
-  };
+  });
 }
 
 export function isSessionCompleted(
@@ -164,6 +209,89 @@ export function isSessionCompleted(
   sessionId: string,
 ): boolean {
   return state.completed_session_ids.includes(sessionId);
+}
+
+export function mergePendingAlbumUuids(
+  state: ProcessedState,
+  uuids: string[],
+): ProcessedState {
+  return normalizeV4({
+    ...state,
+    pending_album_uuids: [...state.pending_album_uuids, ...uuids],
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export function clearPendingAlbumUuids(
+  state: ProcessedState,
+  uuids: string[],
+): ProcessedState {
+  const drop = new Set(uuids);
+  return normalizeV4({
+    ...state,
+    pending_album_uuids: state.pending_album_uuids.filter((u) => !drop.has(u)),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export function recordPracticeHandoff(
+  state: ProcessedState,
+  record: PracticeHandoffRecord,
+): ProcessedState {
+  return normalizeV4({
+    ...state,
+    practice_handoffs: [...state.practice_handoffs, record],
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export function upsertRetainedExports(
+  state: ProcessedState,
+  entries: RetainedExport[],
+): ProcessedState {
+  const byUuid = new Map(state.retained_exports.map((e) => [e.uuid, e]));
+  for (const e of entries) byUuid.set(e.uuid, e);
+  return normalizeV4({
+    ...state,
+    retained_exports: [...byUuid.values()],
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export function clearRetainedExports(
+  state: ProcessedState,
+  uuids: string[],
+): ProcessedState {
+  const drop = new Set(uuids);
+  return normalizeV4({
+    ...state,
+    retained_exports: state.retained_exports.filter((e) => !drop.has(e.uuid)),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+/** Drop retained exports older than maxAgeDays (default 7). */
+export function expireRetainedExports(
+  state: ProcessedState,
+  maxAgeDays: number,
+  nowMs = Date.now(),
+): { state: ProcessedState; expired: RetainedExport[] } {
+  const cutoff = nowMs - maxAgeDays * 86_400_000;
+  const keep: RetainedExport[] = [];
+  const expired: RetainedExport[] = [];
+  for (const e of state.retained_exports) {
+    const t = Date.parse(e.created_at);
+    if (!Number.isFinite(t) || t < cutoff) expired.push(e);
+    else keep.push(e);
+  }
+  return {
+    state: normalizeV4({
+      ...state,
+      retained_exports: keep,
+      updated_at: new Date().toISOString(),
+    }),
+    expired,
+  };
 }
 
 /**
